@@ -169,7 +169,7 @@ Größenordnung: 830 KB Text ergeben etwa 2.000–2.500 Story-Chunks und 10.000�
 knowha-fusion/
   app/              Python-Paket (FastAPI)
     config.py       Einstellungen aus .env
-    db.py           SQLite, Schema-Migrationen (nummerierte SQL-Dateien, PRAGMA user_version)
+    db.py           SQLite, Migrationen aus app/migrations/ (nummerierte SQL-Dateien, PRAGMA user_version)
     importer/       Textexport lesen → Kapitel → Szenen → Chunks, Hash je Kapitel
     search/         Embeddings, FTS5, Fusion (RRF), Reranker
     llm/            Client, tolerantes JSON, Zitatprüfung, Prompts laden
@@ -178,7 +178,6 @@ knowha-fusion/
     api/            Routen
   web/              Oberfläche: HTML, CSS, JS ohne Build, Bibliotheken lokal
   prompts/          versionierte Prompts (<aufgabe>_v<n>.md)
-  migrations/       0001_….sql, …
   tests/            pytest, nur erfundene Beispieltexte (tests/data/beispielroman.txt)
   eval/             Auswertungsskript und Vorlage; die echten Testfragen liegen außerhalb des Repos
   deploy/k3s/       Kustomize base + overlays/dev, overlays/prod
@@ -238,7 +237,7 @@ Die Nummern bleiben erhalten, damit die Herkunft nachvollziehbar ist. Die Ticket
 |---|---|---|
 | KH-001 Importer-Bugfixes | **streichen** | betrifft Code, der nicht übernommen wird (Fixes sind im Vorprojekt ohnehin eingebaut) |
 | KH-002 Testfragen-Katalog | übernehmen, ändern | echter Katalog außerhalb des Repos, Vorlage mit Beispielroman. Neue Kategorie `bis_kapitel`. Baseline nach der ersten Suche (vor der hybriden Suche) |
-| KH-003 Papyrus-Export | übernehmen, ändern | Format ist **Text** (Antwort des Autors), DOCX entfällt vorerst. Kapitel nach ≥ 3 Leerzeilen (Export: 5), Absatz nach 1 Leerzeile, Szenentrenner keine (siehe Offene Punkte). Erkannte Kapitel nach dem Import anzeigen |
+| KH-003 Papyrus-Export | übernehmen, ändern | Format ist **Text** (Antwort des Autors), DOCX entfällt vorerst. Kapitel nach ≥ 3 Leerzeilen (Export: 5), Szene nach 1 Leerzeile, Absatz nach Zeilenumbruch (siehe Offene Punkte). Erkannte Kapitel nach dem Import anzeigen |
 | KH-004 Kapitelbasierte Indizierung | übernehmen, ändern | SQLite statt Chroma. Hash je Kapitel, löschen und neu anlegen in einer Transaktion |
 | KH-005 Hybride Suche | übernehmen, vereinfachen | FTS5 in derselben Datei. Das Synchronisieren zweier Speicher entfällt |
 | KH-006 Retrieval-Pipeline | übernehmen, erweitern | dazu Zitatprüfung der Antwort (duke) und Kapitel-Filter |
@@ -261,7 +260,7 @@ Die Nummern bleiben erhalten, damit die Herkunft nachvollziehbar ist. Die Ticket
 ## Offene Punkte
 
 - **strata** (geklärt, siehe Abschnitt 4): keine Embeddings, JSON-Schema funktioniert, GPU voll belegt. Offen: Prefill-Geschwindigkeit bei langem Kontext und freier RAM (`free -h`).
-- **Export-Format** (geklärt 2026-12-10, Annahme des Autors): Vor einem neuen Kapitel stehen **5 Leerzeilen**, Absätze sind durch **1 Leerzeile** getrennt. Ein Kapitel beginnt mit seiner Titelzeile (keine Nummer, kein Schlüsselwort). Regel für den Importer: Ein Block nach mindestens 3 aufeinanderfolgenden Leerzeilen beginnt ein Kapitel, seine erste Zeile ist der Titel. Die Schwelle 3 statt 5 fängt kleine Abweichungen im Export ab. Szenentrenner: keine bekannt, Szene = Kapitel, bis der Autor etwas anderes meldet. Der Importer zeigt nach jedem Import die erkannten Titel und ihre Anzahl zum Abgleich mit Papyrus.
+- **Export-Format** (festgelegt 2026-12-10 vom Autor): Vor einem neuen Kapitel stehen **5 Leerzeilen**, Szenen sind durch **1 Leerzeile** getrennt, Absätze nur durch einen **Zeilenumbruch**. Ein Kapitel beginnt mit seiner Titelzeile (keine Nummer, kein Schlüsselwort). Regeln für den Importer: mindestens 3 Leerzeilen = neues Kapitel (fängt kleine Abweichungen im Export ab), 1–2 Leerzeilen = neue Szene, Zeilenumbruch = neuer Absatz. Leerzeilen direkt nach der Titelzeile beginnen keine Szene. Der Importer zeigt nach jedem Import die erkannten Titel und ihre Anzahl zum Abgleich mit Papyrus und warnt bei Titeln, die wie ein Satz aussehen.
 - **DEV** (geklärt 2026-12-10): DEV erreicht den strata-Host, den auch PROD nutzt. Beide Umgebungen sprechen dasselbe Modell an. Damit ist auch die Antwortqualität zwischen DEV und PROD vergleichbar. LM Studio auf dem Windows-Host entfällt.
 - **GPU im k3s-Pod** (geklärt 2026-12-10): Funktioniert laut Autor bei anderen Anwendungen. Für knowha-fusion vorerst nicht nötig, weil strata die GPU vollständig belegt und die Suche auf der CPU läuft.
 - **Chroma-Listen-Metadaten** (KH-001, Punkt 4): erledigt sich mit dem Wechsel zu SQLite.
