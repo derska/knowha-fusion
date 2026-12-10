@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Gemeinsame Basis (übernommen aus chroma-knowha/knowha-k3s, angepasst).
+# Nicht direkt anwenden, sondern über ein Overlay:
+#   kubectl apply -k deploy/k3s/overlays/dev
+#   kubectl apply -k deploy/k3s/overlays/prod
+
+namespace: knowha-fusion
+
+resources:
+  - ns.yaml
+  - pv.yaml
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+
+# Kustomize hängt einen Hash an den Namen an: Eine Änderung startet den Pod neu.
+configMapGenerator:
+  - name: knowha-fusion-config
+    literals:
+      - DATA_DIR=/data
+      - LLM_BASE_URL=http://192.168.1.208:8080/v1
+      - LLM_MODEL=qwen3.8-flash-next-iq3_s

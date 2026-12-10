@@ -1,0 +1,95 @@
+# knowha-fusion
+
+Ein lokales Werkzeug, das einen Autor bei der Arbeit an seinem Roman unterstützt: Fragen zum Manuskript mit Fundstelle beantworten, Kapitel überarbeiten und Kapitelentwürfe schreiben. Alles, was das Modell liefert, ist ein Vorschlag. Der Autor entscheidet.
+
+Ziel und Rahmen: [docs/intro.md](docs/intro.md). Warum der Aufbau so ist: [docs/bewertung.md](docs/bewertung.md). Regeln für Coding-Agenten: [AGENTS.md](AGENTS.md).
+
+## Datenschutz
+
+Das Manuskript bleibt privat und lokal. Text, Exporte, Datenbank und der echte Testfragen-Katalog liegen unter `data/` oder auf dem Server, nie im Repo (`.gitignore`). Der Text geht nur an das lokale Modell (strata). Im Repo stehen nur erfundene Beispieltexte (`tests/data/beispielroman.txt`).
+
+## Einrichten (Entwicklung)
+
+Voraussetzung: [uv](https://docs.astral.sh/uv/). uv installiert Python 3.12 selbst.
+
+```bash
+uv sync                      # Abhängigkeiten in .venv
+cp .env.example .env         # LLM_API_KEY eintragen
+uv run uvicorn app.main:app --reload
+```
+
+Danach `http://127.0.0.1:8000/` öffnen. Die Startseite zeigt, ob Datenbank und Sprachmodell erreichbar sind. Die Datenbank entsteht beim ersten Start unter `data/knowha.sqlite`.
+
+## Manuskript importieren
+
+1. In Papyrus den Roman als Text exportieren. Die Originaldatei bleibt unberührt, gelesen wird nur der Export.
+2. Den Export außerhalb des Repos ablegen, z. B. unter `data/`.
+3. Importieren:
+
+```bash
+uv run python -m app.importer data/export.txt
+```
+
+Der Import zeigt die erkannten Kapitel. Bitte Anzahl, Reihenfolge und Titel mit Papyrus abgleichen (auch auf der Startseite). Ein erneuter Import verarbeitet nur geänderte Kapitel.
+
+Erwartetes Format des Exports:
+
+| Trennung | im Export |
+|---|---|
+| Kapitel | mindestens 3 Leerzeilen davor (Papyrus: 5), erste Zeile = Titel |
+| Szene | 1–2 Leerzeilen |
+| Absatz | Zeilenumbruch |
+
+## Installation in k3s
+
+Schritt für Schritt in [docs/deployment.md](docs/deployment.md).
+
+## Konfiguration
+
+Alle Werte kommen aus Umgebungsvariablen bzw. `.env` (Vorlage `.env.example`):
+
+| Variable | Bedeutung | Standard |
+|---|---|---|
+| `LLM_BASE_URL` | OpenAI-kompatible Adresse von strata, mit `/v1` | `http://localhost:8080/v1` |
+| `LLM_API_KEY` | API-Key für strata | leer |
+| `LLM_MODEL` | Modellname bei strata | leer (Pflicht für Modellaufrufe) |
+| `LLM_TIMEOUT_S` | Zeitlimit je Anfrage in Sekunden | `300` |
+| `LLM_MAX_ATTEMPTS` | Versuche bei HTTP 429 | `3` |
+| `DATA_DIR` | Ablage für Datenbank und Exporte | `data/` im Repo (ignoriert) |
+
+## Tests
+
+```bash
+uv run pytest
+```
+
+Die Tests laufen ohne Netz und ohne strata. Sie nutzen nur erfundene Texte.
+
+## Aufbau
+
+| Pfad | Inhalt |
+|---|---|
+| `app/main.py` | FastAPI-Anwendung: API unter `/api`, Oberfläche unter `/` |
+| `app/config.py` | Einstellungen aus `.env` |
+| `app/db.py`, `app/migrations/` | SQLite-Verbindung, nummerierte Schema-Migrationen (`PRAGMA user_version`) |
+| `app/llm/client.py` | Aufruf von strata (übernommen aus duke-knowha, angepasst) |
+| `app/importer/` | Textexport lesen (`parse.py`), in Stücke zerlegen (`chunking.py`, Idee aus chroma-knowha), mit der Datenbank abgleichen (`sync.py`), Kommandozeile (`__main__.py`) |
+| `app/search/text.py` | Wörter und deutscher Stamm (Snowball) für den Volltextindex |
+| `web/` | Oberfläche: HTML, CSS, JS ohne Build-Schritt |
+| `Dockerfile`, `deploy/k3s/` | Image und k3s-Manifeste (Kustomize, Overlays DEV/PROD, aus chroma-knowha übernommen); Anleitung: [docs/deployment.md](docs/deployment.md) |
+| `tests/` | pytest, `tests/data/` erfundene Beispieltexte |
+| `docs/` | Ausgangslage, Bewertung, Installation in k3s |
+
+## Stand
+
+**Funktioniert**
+- Grundgerüst: FastAPI-Anwendung, Konfiguration aus `.env`, SQLite mit Migrationen.
+- Schema Teil 1: Kapitel, Szenen, Chunks mit Volltextindex (FTS5, per Trigger synchron), Protokoll der Modellaufrufe.
+- LLM-Client für strata: Antwort und Denkphase getrennt, JSON-Schema, Wiederholung bei HTTP 429, Key nie in Fehlermeldungen.
+- Startseite und `GET /api/health` zeigen den Zustand von Datenbank und strata (geprüft gegen den echten strata-Host, ohne Modellaufruf).
+- Import des Textexports: Kapitel, Szenen und Absätze nach dem festgelegten Format, Fingerabdruck je Kapitel (neu, geändert, unverändert, entfernt, verschoben), Story- und Fakten-Stücke mit Absatznummern, deutscher Volltextindex. Kapitelliste auf der Startseite und unter `GET /api/chapters`.
+- Nur mit dem erfundenen Beispielroman getestet, noch nicht mit dem echten Export.
+
+**Fehlt noch**
+- Suche (Volltext in der Oberfläche, Embeddings auf der CPU), Antworten mit Fundstelle, Testfragen-Katalog, Story-Bibel, Überarbeiten, Schreiben.
+- Deployment in k3s: Dockerfile, Manifeste und Anleitung sind da, aber noch nie gebaut oder ausgerollt (lokal gibt es weder Docker noch kubectl).

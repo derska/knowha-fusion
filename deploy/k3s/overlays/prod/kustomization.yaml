@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# PROD: Ubuntu nativ, RTX 5090 (belegt von strata)
+# Vorschau:  kubectl kustomize deploy/k3s/overlays/prod
+# Anwenden:  kubectl apply -k deploy/k3s/overlays/prod
+
+resources:
+  - ../../base
+
+images:
+  - name: knowha-fusion
+    newName: home-registry.local:55000/knowha-fusion
+    newTag: prod
+
+patches:
+  - target:
+      kind: Ingress
+      name: knowha-fusion
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: knowha-fusion.ska

@@ -1,0 +1,12 @@
+# Nur app/, web/ und die Projektdateien gehören ins Image. Nie Manuskript, Datenbank oder Zugangsdaten.
+.git
+.env
+.venv
+data/
+chroma-knowha/
+duke-knowha/
+tests/
+docs/
+deploy/
+**/__pycache__
+.pytest_cache

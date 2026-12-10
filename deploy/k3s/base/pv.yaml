@@ -1,0 +1,15 @@
+# Datenbank und Exporte auf dem Server. Das Verzeichnis muss UID 10001 gehören (siehe docs/deployment.md).
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: knowha-fusion-pv
+spec:
+  capacity:
+    storage: 5Gi
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: local-path
+  hostPath:
+    path: /opt/apps/k3s/data/knowha-fusion/
+    type: DirectoryOrCreate

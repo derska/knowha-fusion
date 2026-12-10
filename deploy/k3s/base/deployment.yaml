@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: knowha-fusion
+spec:
+  replicas: 1
+  # SQLite: nie zwei Pods gleichzeitig auf derselben Datei, deshalb erst alt beenden, dann neu starten
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: knowha-fusion
+  template:
+    metadata:
+      labels:
+        app: knowha-fusion
+    spec:
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: web
+          # Registry und Tag setzt das Overlay (images:)
+          image: knowha-fusion
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: knowha-fusion-config
+            # LLM_API_KEY, wird von Hand angelegt (docs/deployment.md), steht nie im Repo
+            - secretRef:
+                name: knowha-fusion-llm
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          # Startseite statt /api/health: Die Probe soll nicht von strata abhängen
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 30
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 60
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "2"
+              memory: "1Gi"
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: knowha-fusion-data

@@ -1,0 +1,21 @@
+[project]
+name = "knowha-fusion"
+version = "0.1.0"
+description = "Lokales Werkzeug, das einen Autor bei der Arbeit an seinem Roman unterstützt"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "pydantic-settings",
+    "snowballstemmer",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "httpx2",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

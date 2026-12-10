@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>knowha-fusion</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>knowha-fusion</h1>
+</header>
+<main>
+  <section>
+    <h2>Zustand</h2>
+    <dl>
+      <dt>Datenbank</dt><dd id="db">…</dd>
+      <dt>Letzter Import</dt><dd id="import">…</dd>
+      <dt>Sprachmodell</dt><dd id="llm">…</dd>
+    </dl>
+  </section>
+  <section>
+    <h2>Kapitel</h2>
+    <p class="hint">Bitte mit Papyrus abgleichen: Anzahl, Reihenfolge und Titel.</p>
+    <table>
+      <thead><tr><th>Nr.</th><th>Titel</th><th class="num">Szenen</th><th class="num">Absätze</th><th class="num">Wörter</th></tr></thead>
+      <tbody id="chapters"><tr><td colspan="5">…</td></tr></tbody>
+    </table>
+  </section>
+</main>
+<script>
+  const de = (n) => n.toLocaleString("de-DE");
+
+  function warn(el, text) {
+    el.textContent = text;
+    el.className = "warn";
+  }
+
+  async function getJson(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  }
+
+  async function loadStatus() {
+    const db = document.getElementById("db");
+    const llm = document.getElementById("llm");
+    try {
+      const h = await getJson("api/health");
+      db.textContent = `Schema ${h.db.schema_version}, ${de(h.db.chapters)} Kapitel`;
+      if (h.llm.reachable) {
+        const ctx = h.llm.max_context ? `, Kontext ${de(h.llm.max_context)} Tokens` : "";
+        llm.textContent = `erreichbar, geladen: ${h.llm.loaded_model ?? "unbekannt"}${ctx}`;
+      } else {
+        warn(llm, "nicht erreichbar");
+      }
+    } catch (e) {
+      warn(db, "Server nicht erreichbar");
+      warn(llm, "Server nicht erreichbar");
+    }
+  }
+
+  async function loadImport() {
+    const el = document.getElementById("import");
+    try {
+      const run = await getJson("api/imports/latest");
+      if (!run) { el.textContent = "noch keiner"; return; }
+      const when = new Date(run.imported_at).toLocaleString("de-DE");
+      el.textContent = `${when}, ${run.file_name}: neu ${run.chapters_new}, geändert ${run.chapters_changed}, ` +
+        `unverändert ${run.chapters_unchanged}, entfernt ${run.chapters_removed}`;
+    } catch (e) {
+      warn(el, "nicht lesbar");
+    }
+  }
+
+  async function loadChapters() {
+    const body = document.getElementById("chapters");
+    try {
+      const rows = await getJson("api/chapters");
+      body.replaceChildren();
+      if (!rows.length) {
+        body.innerHTML = '<tr><td colspan="5">Noch kein Kapitel importiert.</td></tr>';
+        return;
+      }
+      for (const c of rows) {
+        const tr = document.createElement("tr");
+        for (const [value, cls] of [[c.ordinal, ""], [c.title, ""], [c.scenes, "num"], [c.paragraphs, "num"],
+                                    [de(c.word_count), "num"]]) {
+          const td = document.createElement("td");
+          td.textContent = value;
+          if (cls) td.className = cls;
+          tr.append(td);
+        }
+        body.append(tr);
+      }
+    } catch (e) {
+      body.innerHTML = '<tr><td colspan="5" class="warn">Kapitel nicht lesbar</td></tr>';
+    }
+  }
+
+  loadStatus();
+  loadImport();
+  loadChapters();
+</script>
+</body>
+</html>
