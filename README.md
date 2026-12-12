@@ -76,7 +76,8 @@ Die Tests laufen ohne Netz und ohne strata. Sie nutzen nur erfundene Texte.
 | `app/importer/` | Textexport lesen (`parse.py`), in Stücke zerlegen (`chunking.py`, Idee aus chroma-knowha), mit der Datenbank abgleichen (`sync.py`), Kommandozeile (`__main__.py`) |
 | `app/search/text.py` | Wörter und deutscher Stamm (Snowball) für den Volltextindex |
 | `app/search/passages.py` | Passagensuche: Trefferliste je Absatz mit Fundstelle und Hervorhebung |
-| `web/` | Oberfläche: HTML, CSS, JS ohne Build-Schritt (`index.html`, `app.js`, `style.css`) |
+| `web/` | Oberfläche: HTML, CSS, JS ohne Build-Schritt (`index.html`, `app.js`, `style.css`, `background.jpg` aus chroma-knowha) |
+| `.claude/agents/ui-ux-designer.md` | Agent für Gestaltung und Bedienung der Oberfläche (prüft und ändert nur `web/`) |
 | `Dockerfile`, `deploy/k3s/` | Image und k3s-Manifeste (Kustomize, Overlays DEV/PROD, aus chroma-knowha übernommen); Anleitung: [docs/deployment.md](docs/deployment.md) |
 | `tests/` | pytest, `tests/data/` erfundene Beispieltexte |
 | `docs/` | Ausgangslage, Bewertung, Installation in k3s |
@@ -90,9 +91,10 @@ Die Tests laufen ohne Netz und ohne strata. Sie nutzen nur erfundene Texte.
 - Startseite und `GET /api/health` zeigen den Zustand von Datenbank und strata (geprüft gegen den echten strata-Host, ohne Modellaufruf).
 - Import des Textexports: Kapitel, Szenen und Absätze nach dem festgelegten Format, Fingerabdruck je Kapitel (neu, geändert, unverändert, entfernt, verschoben), Story- und Fakten-Stücke mit Absatznummern, deutscher Volltextindex. Kapitelliste auf der Startseite und unter `GET /api/chapters`.
 - Passagensuche ohne Sprachmodell (KH-103), auf der Startseite und unter `GET /api/search`: Treffer je Absatz mit Kapitel, Szene und Absatznummer, Suchwörter hervorgehoben. Modus „Wörter“ (alle Wörter im selben Absatz, jede Wortform, `*` für Wortanfang) oder „genauer Wortlaut“ (Typografie egal). Sortierung nach Relevanz oder Reihenfolge im Buch. Die Suche steht in der Adresse und lässt sich als Lesezeichen merken.
+- Oberfläche: ruhige Startseite über dem Hintergrundbild aus chroma-knowha, Suche als Hauptsache, Treffer lesefreundlich gesetzt. Hinweis mit Import-Befehlen, solange nichts importiert ist. Kapitelübersicht und technischer Zustand eingeklappt.
 - Deployment in k3s mit `deploy/deploy.sh` läuft (vom Autor auf PROD ausgerollt). Adresse und Modell kommen aus der `.env` auf dem Server.
 - Import und Suche sind automatisch nur mit dem erfundenen Beispielroman getestet.
 
 **Fehlt noch**
 - Suche nach Bedeutung (Embeddings auf der CPU, KH-005), Antworten mit Fundstelle (KH-006), Testfragen-Katalog (KH-002), Story-Bibel, Überarbeiten, Schreiben.
-- Die Oberfläche der Passagensuche ist nicht automatisch getestet, nur die API dahinter.
+- Die Oberfläche ist nicht automatisch getestet und noch nicht im Browser geprüft, nur die API dahinter.

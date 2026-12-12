@@ -7,49 +7,80 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>knowha-fusion</h1>
+<header class="topbar">
+  <p class="brand">knowha-fusion</p>
+  <!-- Später: <nav aria-label="Ansichten"> mit Suchen, Fragen, Überarbeiten, Schreiben, Story-Bibel.
+       Jede Ansicht ist dann ein eigenes <section class="view"> in <main>. -->
 </header>
+
 <main>
-  <section>
-    <h2>Stellen suchen</h2>
+  <section class="view panel" id="view-search" aria-labelledby="search-title">
+    <h1 id="search-title">Stellen suchen</h1>
+
     <form id="search-form" class="search" role="search">
-      <input id="q" name="q" type="search" placeholder="z. B. Leuchtturm, Brief Jonte, Siegel*" autocomplete="off"
-             aria-label="Suchbegriffe" required>
-      <select id="mode" name="mode" aria-label="Art der Suche">
-        <option value="words">Wörter (alle Wortformen)</option>
-        <option value="exact">genauer Wortlaut</option>
-      </select>
-      <select id="sort" name="sort" aria-label="Sortierung">
-        <option value="relevance">nach Relevanz</option>
-        <option value="book">nach Reihenfolge im Buch</option>
-      </select>
-      <button type="submit">Suchen</button>
+      <div class="search-row">
+        <label class="visually-hidden" for="q">Suchbegriffe</label>
+        <input id="q" name="q" type="search" placeholder="z. B. Leuchtturm, Brief Jonte, Siegel*"
+               autocomplete="off" required>
+        <button type="submit">Suchen</button>
+      </div>
+      <label class="option">
+        <input id="exact" type="checkbox">
+        genauer Wortlaut
+      </label>
     </form>
-    <p class="hint">Wörter: alle Wörter im selben Absatz, in jeder Form („Leuchttürme“ findet „Leuchtturm“),
-      <code>*</code> am Ende sucht nach Wortanfang. Genauer Wortlaut: die Wörter in dieser Reihenfolge.</p>
-    <p id="search-summary" class="summary" aria-live="polite"></p>
+
+    <details class="tips">
+      <summary>Wie die Suche funktioniert</summary>
+      <p>Ohne Häkchen findet die Suche Absätze, in denen alle eingegebenen Wörter vorkommen, in jeder Form:
+        „Leuchttürme“ findet auch „Leuchtturm“. Ein <code>*</code> am Ende sucht nach dem Wortanfang,
+        „Siegel*“ findet also auch „Siegelring“.</p>
+      <p>Mit „genauer Wortlaut“ müssen die Wörter genau so und in dieser Reihenfolge im Absatz stehen.</p>
+    </details>
+
+    <div id="not-imported" class="notice" hidden>
+      <h2>Noch kein Manuskript importiert</h2>
+      <p>Die Suche findet erst etwas, wenn ein Papyrus-Export eingelesen ist.</p>
+      <p>Auf diesem Rechner, im Projektordner:</p>
+      <pre><code>uv run python -m app.importer &lt;export.txt&gt;</code></pre>
+      <p>Auf dem Server:</p>
+      <pre><code>sudo k3s kubectl -n knowha-fusion exec deploy/knowha-fusion -- python -m app.importer /data/export.txt</code></pre>
+      <p>Einzelheiten stehen in <code>docs/deployment.md</code>. Danach diese Seite neu laden.</p>
+    </div>
+
+    <div class="results-head">
+      <p id="search-summary" class="summary" aria-live="polite"></p>
+      <fieldset id="sort" class="sort" hidden>
+        <legend>Reihenfolge</legend>
+        <label><input type="radio" name="sort" value="relevance" checked> beste Treffer zuerst</label>
+        <label><input type="radio" name="sort" value="book"> wie im Buch</label>
+      </fieldset>
+    </div>
     <ol id="hits" class="hits"></ol>
   </section>
 
-  <section>
-    <h2>Zustand</h2>
+  <details class="panel quiet" id="chapters-panel">
+    <summary>Kapitelübersicht <span id="chapters-count" class="muted"></span></summary>
+    <p class="hint">Zum Abgleich mit Papyrus: Stimmen Anzahl, Reihenfolge und Titel?</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Nr.</th><th>Titel</th><th class="num">Szenen</th><th class="num">Absätze</th><th class="num">Wörter</th></tr></thead>
+        <tbody id="chapters"><tr><td colspan="5">wird geladen …</td></tr></tbody>
+      </table>
+    </div>
+  </details>
+</main>
+
+<footer class="panel quiet status">
+  <details>
+    <summary>Technischer Zustand <span id="status-flag"></span></summary>
     <dl>
       <dt>Datenbank</dt><dd id="db">…</dd>
       <dt>Letzter Import</dt><dd id="import">…</dd>
       <dt>Sprachmodell</dt><dd id="llm">…</dd>
     </dl>
-  </section>
-
-  <section>
-    <h2>Kapitel</h2>
-    <p class="hint">Bitte mit Papyrus abgleichen: Anzahl, Reihenfolge und Titel.</p>
-    <table>
-      <thead><tr><th>Nr.</th><th>Titel</th><th class="num">Szenen</th><th class="num">Absätze</th><th class="num">Wörter</th></tr></thead>
-      <tbody id="chapters"><tr><td colspan="5">…</td></tr></tbody>
-    </table>
-  </section>
-</main>
+  </details>
+</footer>
 <script src="app.js"></script>
 </body>
 </html>

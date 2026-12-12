@@ -1,55 +1,371 @@
+/* knowha-fusion: ruhige, dunkle Flächen über dem Hintergrundbild.
+   Kontraste sind für den ungünstigsten Fall gerechnet: Fläche über reinem Weiß im Bild.
+   Fläche rgba(14,22,33,.85) über Weiß ergibt etwa #323942 (relative Luminanz ≈ 0,040).
+   Über dunklen Bildstellen (Fellmantel) wird die Fläche dunkler, die Kontraste nur besser. */
+
 :root {
-  --ink: #1f2328;
-  --muted: #59636e;
-  --bg: #ffffff;
-  --line: #d1d9e0;
-  --warn: #9a6700;
+  /* Farben */
+  --panel: rgba(14, 22, 33, 0.85);
+  --panel-solid: #141c28;
+  --ink: #eef2f6;          /* ≈ 10,4:1 auf der Fläche */
+  --muted: #b4bfcc;        /* ≈ 6,3:1 */
+  --warn: #ffcf7a;         /* ≈ 8,0:1 */
+  --line: rgba(255, 255, 255, 0.14);   /* nur Trennlinien, keine Information */
+  --field: rgba(0, 0, 0, 0.25);
+  --field-border: rgba(255, 255, 255, 0.45);  /* ≈ 3,7:1 gegen die Fläche */
+  --accent: #cfe3f5;       /* Schaltfläche, Text darauf --accent-ink ≈ 13,8:1 */
+  --accent-ink: #0e1621;
+  --focus: #9cd0ff;        /* ≈ 7,2:1 gegen die Fläche */
+  --mark-bg: rgba(255, 207, 122, 0.30);
+  --mark-ink: #ffffff;     /* ≈ 5,6:1 auf der Markierung */
+
+  /* Schrift */
+  --font-ui: system-ui, "Segoe UI", sans-serif;
+  --font-prose: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+
+  /* Maße */
+  --radius: 10px;
+  --radius-small: 6px;
+  --space: 1rem;
+  --page: 48rem;
+}
+
+* { box-sizing: border-box; }
+
+html {
+  background: var(--panel-solid);
 }
 
 body {
   margin: 0;
-  font-family: system-ui, sans-serif;
-  color: var(--ink);
-  background: var(--bg);
+  min-height: 100vh;
+  padding: 0 var(--space) calc(var(--space) * 2);
+  font-family: var(--font-ui);
+  font-size: 1rem;
   line-height: 1.5;
+  color: var(--ink);
 }
 
-header {
-  padding: 0.75rem 1.5rem;
-  border-bottom: 1px solid var(--line);
+/* Bild als feste Ebene hinter allem (statt background-attachment: fixed, das auf Tablets ruckelt) */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--panel-solid) url("background.jpg") 65% center / cover no-repeat;
 }
 
-header h1 {
+/* --- Flächen ---------------------------------------------------------------------------------- */
+
+.panel,
+.topbar {
+  background: var(--panel);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border-radius: var(--radius);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .panel, .topbar { background: var(--panel-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+
+.topbar,
+main,
+footer {
+  max-width: var(--page);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.topbar {
+  margin-top: var(--space);
+  padding: 0.5rem 1.25rem;
+}
+
+.brand {
   margin: 0;
-  font-size: 1.25rem;
-}
-
-main {
-  max-width: 60rem;
-  padding: 1rem 1.5rem;
-}
-
-dl {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.25rem 1rem;
-}
-
-dt {
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--muted);
 }
 
-dd {
-  margin: 0;
+main {
+  margin-top: var(--space);
+}
+
+.view {
+  padding: 1.5rem 1.75rem 1.75rem;
+}
+
+.panel + .panel,
+main + footer {
+  margin-top: var(--space);
+}
+
+h1 {
+  margin: 0 0 1rem;
+  font-size: 1.6rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.muted,
+.hint {
+  color: var(--muted);
+}
+
+.hint {
+  margin-top: 0;
 }
 
 .warn {
   color: var(--warn);
 }
 
-.hint {
+code {
+  font-size: 0.92em;
+  background: rgba(255, 255, 255, 0.1);
+  padding: 0.05em 0.3em;
+  border-radius: 4px;
+}
+
+pre {
+  margin: 0.25rem 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  overflow-x: auto;
+  background: var(--field);
+  border-radius: var(--radius-small);
+}
+
+pre code {
+  background: none;
+  padding: 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Sichtbarer Fokus für Tastaturbedienung */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* --- Suche ------------------------------------------------------------------------------------ */
+
+.search {
+  margin-bottom: 0.75rem;
+}
+
+.search-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.search input[type="search"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: inherit;
+  font-size: 1.125rem;
+  color: var(--ink);
+  background: var(--field);
+  padding: 0.6rem 0.85rem;
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius-small);
+}
+
+.search input[type="search"]::placeholder {
   color: var(--muted);
-  margin-top: 0;
+  opacity: 1;
+}
+
+.search button {
+  font: inherit;
+  font-weight: 600;
+  padding: 0.6rem 1.25rem;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-small);
+  cursor: pointer;
+}
+
+.search button:hover {
+  background: #ffffff;
+}
+
+.option {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+}
+
+/* Aufklappbare Bereiche */
+summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+summary:hover {
+  color: var(--ink);
+}
+
+.tips {
+  margin-bottom: 1rem;
+  font-size: 0.95rem;
+}
+
+.tips p {
+  margin: 0.5rem 0 0;
+  max-width: 65ch;
+}
+
+/* Leerer Zustand: noch nichts importiert */
+.notice {
+  margin: 0 0 1rem;
+  padding: 1rem 1.25rem;
+  border-left: 3px solid var(--warn);
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: var(--radius-small);
+}
+
+.notice p {
+  margin: 0.4rem 0;
+}
+
+/* Kopfzeile der Treffer: Anzahl links, Reihenfolge rechts */
+.results-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+}
+
+.summary {
+  margin: 0.25rem 0;
+  color: var(--muted);
+}
+
+.summary:empty {
+  display: none;
+}
+
+.sort {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 0.95rem;
+  color: var(--muted);
+}
+
+.sort[hidden] {
+  display: none;
+}
+
+.sort legend {
+  float: left;
+  padding: 0;
+  margin-right: 0.25rem;
+}
+
+.sort label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  cursor: pointer;
+}
+
+.sort label:has(input:checked) {
+  color: var(--ink);
+}
+
+/* Treffer: Prosa mit Serifenschrift, angenehme Zeilenlänge */
+.hits {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0 0;
+}
+
+.hits li {
+  padding: 1rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.hits .where {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.hits .text {
+  margin: 0.35rem 0 0;
+  max-width: 68ch;
+  font-family: var(--font-prose);
+  font-size: 1.125rem;
+  line-height: 1.65;
+  hyphens: auto;
+}
+
+mark {
+  color: var(--mark-ink);
+  background: var(--mark-bg);
+  border-bottom: 2px solid var(--warn);   /* nicht nur über Farbe erkennbar */
+  padding: 0 0.1em;
+  border-radius: 2px;
+}
+
+/* --- Nachrangiges: Kapitel und Technik --------------------------------------------------------- */
+
+.quiet {
+  padding: 0.75rem 1.25rem;
+  font-size: 0.95rem;
+}
+
+.quiet[open] {
+  padding-bottom: 1.25rem;
+}
+
+.quiet summary,
+.status summary {
+  padding: 0.15rem 0;
+}
+
+.quiet > summary + *,
+.status details > summary + * {
+  margin-top: 0.75rem;
+}
+
+.table-wrap {
+  overflow-x: auto;
 }
 
 table {
@@ -59,7 +375,7 @@ table {
 
 th, td {
   text-align: left;
-  padding: 0.3rem 0.6rem;
+  padding: 0.35rem 0.6rem;
   border-bottom: 1px solid var(--line);
 }
 
@@ -73,70 +389,29 @@ th {
   font-variant-numeric: tabular-nums;
 }
 
-code {
-  font-size: 0.95em;
-  background: #f6f8fa;
-  padding: 0 0.2em;
-  border-radius: 3px;
-}
-
-.search {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
-}
-
-.search input {
-  flex: 1 1 18rem;
-  font: inherit;
-  padding: 0.4rem 0.6rem;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-}
-
-.search select,
-.search button {
-  font: inherit;
-  padding: 0.4rem 0.6rem;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--bg);
-}
-
-.search button {
-  cursor: pointer;
-}
-
-.summary {
-  font-weight: 600;
-}
-
-.hits {
-  list-style: none;
-  padding: 0;
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.35rem 1rem;
   margin: 0;
 }
 
-.hits li {
-  padding: 0.6rem 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.hits .where {
+dt {
   color: var(--muted);
-  font-size: 0.9em;
 }
 
-.hits p {
-  margin: 0.2rem 0 0;
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
-mark {
-  background: #fff1a8;
-  padding: 0 0.1em;
-}
+/* --- Kleine Bildschirme ----------------------------------------------------------------------- */
 
-section + section {
-  margin-top: 2rem;
+@media (max-width: 36rem) {
+  body { padding: 0 0.5rem 1rem; }
+  .view { padding: 1.25rem 1rem; }
+  .quiet { padding: 0.75rem 1rem; }
+  h1 { font-size: 1.35rem; }
+  .search-row { flex-wrap: wrap; }
+  .search button { flex: 1 1 100%; }
 }
