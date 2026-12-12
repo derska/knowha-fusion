@@ -1,0 +1,353 @@
+"""Story-Bibel: Belegprüfung, Namensabgleich, Neu-Lesen, Entscheidungen des Autors. Ohne strata: ein
+nachgestelltes Modell antwortet je Kapiteltitel mit festem JSON."""
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import db, main
+from app.bible import store
+from app.bible.extract import (PROMPT_VERSION, ExtractError, Extraction, extract_chapter, parse_answer,
+                               split_parts)
+from app.bible.quotes import locate, name_key, quote_in_text
+from app.importer.sync import import_file, import_text
+from app.llm.client import LLMError, LLMResult
+from app.search.passages import chapter_paragraphs
+from conftest import DATA
+
+K1, K2, K3 = "Der Leuchtturm von Kranichsand", "Der Brief unter der Treppe", "Sturmflut"
+
+
+def fig(name, beleg, aliase=(), beschreibung=""):
+    return {"name": name, "aliase": list(aliase), "beschreibung": beschreibung, "beleg": beleg}
+
+
+def rel(von, zu, art, beleg):
+    return {"von": von, "zu": zu, "art": art, "beleg": beleg}
+
+
+ANSWERS = {
+    K1: {"figuren": [
+        fig("Ilka Brenner", "Ilka Brenner kam an einem Dienstag im März nach Kranichsand.", ["Ilka"], "Erbin"),
+        fig("Jonte Matthiesen", "„Jonte Matthiesen. Ich hab den Schlüssel.“", ["Jonte"]),
+        fig("Der Onkel", "ohne den Onkel je kennengelernt zu haben"),
+        fig("Erfundene Figur", "Dieser Satz steht nirgends im Kapitel."),
+    ], "beziehungen": [
+        rel("Der Onkel", "Ilka", "Onkel", "ohne den Onkel je kennengelernt zu haben, dem er gehört hatte"),
+        rel("Jonte", "Ilka", "Nachbar", "Das steht so nicht im Text."),
+    ]},
+    K2: {"figuren": [
+        fig("Ilka", "In der ersten Nacht schlief Ilka kaum."),
+        fig("Jonte", "Mittags klopfte Jonte."),
+    ], "beziehungen": []},
+    K3: {"figuren": [
+        fig("Jonte", "Jonte flickte Netze und sah nicht auf."),
+        fig("Dr. Hansen", "Dr. Hansen vom Festland schickte per Funk Grüße"),
+        fig("Ilkas Onkel", "Ihr Onkel schrieb, er habe Jonte vor dreißig Jahren aus dem Wasser gezogen", ["Onkel"]),
+    ], "beziehungen": [
+        rel("Jonte", "Ilkas Onkel", "Schuldner", "Seitdem schulde Jonte ihm etwas"),
+    ]},
+}
+
+
+class FakeModel:
+    """Antwortet je nach Kapiteltitel im Prompt; zählt Aufrufe."""
+
+    def __init__(self, answers=None, fail=None, finish=None):
+        self.answers = answers if answers is not None else ANSWERS
+        self.fail = fail or set()
+        self.finish = finish
+        self.calls = []
+
+    def chat(self, system, user, **kw):
+        title = user.split("„", 1)[1].split("“", 1)[0]
+        self.calls.append(title)
+        if title in self.fail:
+            raise LLMError("LLM-Endpunkt nicht erreichbar (ConnectionRefusedError)")
+        return LLMResult(text=json.dumps(self.answers.get(title, {"figuren": [], "beziehungen": []})),
+                         reasoning="…", model="testmodell", tokens_in=10, tokens_out=20, duration_ms=5, attempts=1,
+                         finish_reason=self.finish)
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = db.connect(tmp_path / "t.sqlite")
+    db.migrate(c)
+    import_file(c, DATA / "beispielroman.txt")
+    yield c
+    c.close()
+
+
+def read(conn, model=None, titles=None):
+    model = model or FakeModel()
+    for row in conn.execute("SELECT * FROM chapter ORDER BY ordinal").fetchall():
+        if titles and row["title"] not in titles:
+            continue
+        try:
+            ex = extract_chapter(conn, model, model="testmodell", ordinal=row["ordinal"], title=row["title"],
+                                 paragraphs=chapter_paragraphs(row["text"]))
+        except ExtractError as exc:
+            store.record_error(conn, row["id"], row["content_hash"], str(exc))
+            continue
+        store.apply_extraction(conn, row["id"], row["content_hash"], ex)
+    return model
+
+
+def figure_id(conn, name):
+    return conn.execute("SELECT figure_id FROM figure_alias WHERE alias_key = ?", (name_key(name),)).fetchone()[0]
+
+
+def names(conn, status="open"):
+    return sorted(f["name"] for f in store.figure_list(conn, status))
+
+
+# --- Zitate und Namen ------------------------------------------------------------------------
+
+def test_name_key_ignores_case_typography_and_umlauts():
+    assert name_key("Hans-Peter Müller") == name_key("hans peter mueller") == name_key("HANS–PETER MÜLLER")
+    assert name_key("5. Brigade") != name_key("6. Brigade")
+
+
+def test_quote_matching_is_tolerant_only_of_form():
+    text = "„Sie sind die Neue?“, fragte ein Mann, der am Poller lehnte."
+    assert quote_in_text('"Sie sind die Neue?", fragte ein Mann', text)
+    assert quote_in_text("fragte  ein\nMann, der am Poller lehnte", text)
+    assert not quote_in_text("fragte eine Frau, die am Poller lehnte", text)
+    assert not quote_in_text("Mann", text)  # zu kurz, belegt nichts
+
+
+def test_locate_finds_paragraph_also_across_boundary():
+    paragraphs = ["Erster Absatz endet hier.", "Zweiter Absatz beginnt so.", "Dritter."]
+    assert locate("Zweiter Absatz beginnt", paragraphs) == 2
+    assert locate("endet hier. Zweiter Absatz", paragraphs) == 1
+    assert locate("kommt nicht vor im Text", paragraphs) is None
+
+
+def test_split_parts_respects_paragraphs():
+    parts = split_parts(["a" * 30, "b" * 30, "c" * 30, "d" * 100], max_chars=70)
+    assert [len(p) for p in parts] == [2, 1, 1]
+    assert split_parts([]) == []
+
+
+def test_parse_answer_is_tolerant():
+    ex = Extraction()
+    parse_answer(json.dumps({"figuren": [fig("A", "beleg a"), {"name": ""}, "kaputt"],
+                             "beziehungen": [rel("A", "B", "Freund", "beleg"), {"von": "A"}]}), ex)
+    assert [f.name for f in ex.figures] == ["A"] and len(ex.relations) == 1 and ex.skipped == 3
+    with pytest.raises(ExtractError):
+        parse_answer("kein json", Extraction())
+
+
+# --- Lesen und Übernehmen --------------------------------------------------------------------
+
+def test_reading_keeps_only_proven_statements(conn):
+    read(conn, titles={K1})
+    assert names(conn) == ["Der Onkel", "Ilka Brenner", "Jonte Matthiesen"]
+    reading = conn.execute("SELECT * FROM bible_reading").fetchone()
+    assert reading["status"] == "ok" and reading["prompt_version"] == PROMPT_VERSION
+    assert reading["figures"] == 3 and reading["relations"] == 1 and reading["dropped"] == 2
+    ev = conn.execute("SELECT paragraph, note FROM evidence WHERE figure_id = ?",
+                      (figure_id(conn, "Ilka"),)).fetchall()
+    assert [tuple(e) for e in ev] == [(1, "Erbin")]
+    assert conn.execute("SELECT count(*) FROM llm_call WHERE purpose = 'bibel.figuren'").fetchone()[0] == 1
+
+
+def test_same_figure_is_found_across_chapters_by_alias(conn):
+    read(conn)
+    ilka = store.figure_detail(conn, figure_id(conn, "Ilka"))
+    assert ilka["name"] == "Ilka Brenner" and ilka["aliases"] == ["Ilka"]
+    assert [e["chapter_ordinal"] for e in ilka["evidence"]] == [1, 2]
+    jonte = store.figure_list(conn)[0]
+    assert jonte["name"] == "Jonte Matthiesen" and jonte["chapters"] == 3  # häufigste Figur zuerst
+    # „Der Onkel“ (Kap. 1) und „Ilkas Onkel“ mit Alias „Onkel“ (Kap. 3) sind verschiedene Namen: zwei Vorschläge
+    assert figure_id(conn, "Der Onkel") != figure_id(conn, "Ilkas Onkel")
+
+
+def test_rereading_changed_chapter_replaces_its_proposals_but_keeps_decisions(conn):
+    read(conn)
+    store.set_status(conn, "figure", figure_id(conn, "Dr. Hansen"), "confirmed")
+    rel_id = conn.execute("SELECT id FROM relation WHERE kind = 'Schuldner'").fetchone()[0]
+    store.set_status(conn, "relation", rel_id, "rejected")
+    assert store.chapters_to_read(conn) == []
+
+    changed = (DATA / "beispielroman.txt").read_text(encoding="utf-8").replace(
+        "Jonte flickte Netze und sah nicht auf.", "Er sah auf.")
+    import_text(conn, changed, file_name="neu.txt", file_sha256="2")
+    assert [r["title"] for r in store.chapters_to_read(conn)] == [K3]
+
+    answers = {**ANSWERS, K3: {"figuren": [fig("Ilka", "ging Ilka zum Hafen")], "beziehungen": []}}
+    read(conn, FakeModel(answers), titles={K3})
+    hansen = store.figure_detail(conn, figure_id(conn, "Dr. Hansen"))
+    assert hansen["status"] == "confirmed" and hansen["evidence"] == []  # bestätigt bleibt, ohne Beleg
+    assert conn.execute("SELECT status FROM relation WHERE id = ?", (rel_id,)).fetchone()[0] == "rejected"
+    assert "Ilkas Onkel" in names(conn)  # hängt noch an der verworfenen Beziehung
+    jonte = store.figure_detail(conn, figure_id(conn, "Jonte"))
+    assert [e["chapter_ordinal"] for e in jonte["evidence"]] == [1, 2]
+
+
+def test_proposals_without_evidence_disappear(conn):
+    read(conn, titles={K2})
+    assert names(conn) == ["Ilka", "Jonte"]
+    row = conn.execute("SELECT * FROM chapter WHERE title = ?", (K2,)).fetchone()
+    store.apply_extraction(conn, row["id"], row["content_hash"], Extraction())
+    assert names(conn, "all") == []
+
+
+def test_rejected_figure_stays_rejected_when_proposed_again(conn):
+    read(conn, titles={K3})
+    store.set_status(conn, "figure", figure_id(conn, "Dr. Hansen"), "rejected")
+    read(conn, titles={K3})
+    assert "Dr. Hansen" not in names(conn) and "Dr. Hansen" in names(conn, "rejected")
+
+
+def test_errors_are_recorded_and_chapter_is_read_again(conn):
+    read(conn, FakeModel(fail={K2}))
+    overview = store.overview(conn)
+    assert overview["chapters"]["errors"] == 1 and overview["chapters"]["current"] == 2
+    assert "nicht erreichbar" in overview["chapter_errors"][0]["error"]
+    assert [r["title"] for r in store.chapters_to_read(conn)] == [K2]
+    assert conn.execute("SELECT count(*) FROM llm_call WHERE error IS NOT NULL").fetchone()[0] == 1
+
+
+def test_truncated_answer_is_an_error(conn):
+    read(conn, FakeModel(finish="length"), titles={K1})
+    assert "abgeschnitten" in store.overview(conn)["chapter_errors"][0]["error"]
+    assert names(conn, "all") == []
+
+
+def test_changed_chapter_during_reading_is_not_written(conn):
+    row = conn.execute("SELECT * FROM chapter WHERE title = ?", (K2,)).fetchone()
+    ex = extract_chapter(conn, FakeModel(), model="m", ordinal=2, title=K2, paragraphs=chapter_paragraphs(row["text"]))
+    assert store.apply_extraction(conn, row["id"], "anderer-hash", ex) is None
+    assert names(conn, "all") == []
+
+
+# --- Entscheidungen des Autors ---------------------------------------------------------------
+
+def test_merge_moves_names_evidence_and_relations(conn):
+    read(conn)
+    onkel, ilkas_onkel = figure_id(conn, "Der Onkel"), figure_id(conn, "Ilkas Onkel")
+    store.merge_figures(conn, onkel, ilkas_onkel)
+    merged = store.figure_detail(conn, ilkas_onkel)
+    assert set(merged["aliases"]) == {"Onkel", "Der Onkel"}
+    assert [e["chapter_ordinal"] for e in merged["evidence"]] == [1, 3]
+    assert {(r["kind"], r["other"]["name"]) for r in merged["relations"]} == {
+        ("Onkel", "Ilka Brenner"), ("Schuldner", "Jonte Matthiesen")}
+    assert figure_id(conn, "Der Onkel") == ilkas_onkel
+    with pytest.raises(store.NotFound):
+        store.figure_detail(conn, onkel)
+
+
+def test_merge_combines_duplicate_relations(conn):
+    read(conn)
+    a, b, ilka = figure_id(conn, "Der Onkel"), figure_id(conn, "Ilkas Onkel"), figure_id(conn, "Ilka")
+    second = store._relation(conn, b, ilka, "onkel")  # gleiche Beziehung, andere Schreibweise
+    conn.execute("INSERT INTO evidence (chapter_id, paragraph, quote, relation_id) VALUES (3, 2, 'Ihr Onkel schrieb', ?)",
+                 (second,))
+    store.set_status(conn, "relation", second, "confirmed")
+    store.merge_figures(conn, a, b)
+    rels = [r for r in store.figure_detail(conn, b)["relations"] if r["other"]["id"] == ilka]
+    assert len(rels) == 1 and rels[0]["status"] == "confirmed" and len(rels[0]["evidence"]) == 2
+
+
+def test_rename_adds_alias_and_refuses_names_of_other_figures(conn):
+    read(conn)
+    onkel = figure_id(conn, "Der Onkel")
+    store.rename_figure(conn, onkel, "Onkel Hinnerk")
+    assert figure_id(conn, "Onkel Hinnerk") == onkel and "Der Onkel" in store.figure_detail(conn, onkel)["aliases"]
+    with pytest.raises(store.NameTaken) as exc:
+        store.rename_figure(conn, onkel, "Jonte")
+    assert exc.value.figure_name == "Jonte Matthiesen"
+
+
+# --- API und Hintergrundlauf ------------------------------------------------------------------
+
+@pytest.fixture
+def client(settings):
+    model = FakeModel()
+    app = main.create_app(settings, llm_factory=lambda: model)
+    with TestClient(app) as c:
+        c.model = model
+        c.app_ = app
+        raw = (DATA / "beispielroman.txt").read_bytes()
+        assert c.post("/api/import?filename=b.txt", content=raw).status_code == 200
+        yield c
+
+
+def run_and_wait(client, **params):
+    r = client.post("/api/bible/run", params=params)
+    assert r.status_code == 200, r.text
+    client.app_.state.bible_job.wait(10)
+    return client.get("/api/bible").json()
+
+
+def test_api_run_reads_missing_chapters_then_nothing(client):
+    overview = run_and_wait(client)
+    assert overview["job"]["running"] is False and overview["job"]["done"] == 3
+    assert overview["chapters"]["current"] == 3 and overview["to_read"] == 0
+    assert overview["figures"]["proposed"] == len(client.get("/api/figures").json())
+    r = client.post("/api/bible/run")
+    assert r.status_code == 409 and "gelesen" in r.json()["detail"]
+
+
+def test_api_single_chapter_and_everything(client):
+    run_and_wait(client)
+    chapter_id = client.get("/api/chapters").json()[1]["id"]
+    run_and_wait(client, chapter_id=chapter_id)
+    assert client.model.calls[-1] == K2
+    run_and_wait(client, everything="true")
+    assert client.model.calls[-3:] == [K1, K2, K3]
+    assert client.post("/api/bible/run", params={"chapter_id": 999}).status_code == 404
+
+
+def test_api_run_reports_errors(client):
+    client.model.fail = {K3}
+    overview = run_and_wait(client)
+    assert len(overview["job"]["errors"]) == 1 and "Sturmflut" in overview["job"]["errors"][0]
+    assert overview["to_read"] == 1
+
+
+def test_api_decisions(client):
+    run_and_wait(client)
+    figures = {f["name"]: f for f in client.get("/api/figures").json()}
+    jonte = figures["Jonte Matthiesen"]
+    assert jonte["aliases"] == ["Jonte"] and jonte["chapters"] == 3
+
+    r = client.patch(f"/api/figures/{jonte['id']}", json={"status": "confirmed"})
+    assert r.status_code == 200 and r.json()["status"] == "confirmed"
+    assert [f["name"] for f in client.get("/api/figures", params={"status": "confirmed"}).json()] == ["Jonte Matthiesen"]
+
+    r = client.patch(f"/api/figures/{figures['Der Onkel']['id']}", json={"name": "Ilka"})
+    assert r.status_code == 409 and "Ilka Brenner" in r.json()["detail"]
+    assert client.patch(f"/api/figures/{jonte['id']}", json={"status": "vielleicht"}).status_code == 422
+
+    detail = client.get(f"/api/figures/{jonte['id']}").json()
+    relation = detail["relations"][0]
+    assert relation["kind"] == "Schuldner" and relation["direction"] == "out" and relation["evidence"]
+    assert client.patch(f"/api/relations/{relation['id']}", json={"status": "rejected"}).json()["status"] == "rejected"
+
+    merged = client.post(f"/api/figures/{figures['Der Onkel']['id']}/merge",
+                         json={"into": figures["Ilkas Onkel"]["id"]}).json()
+    assert merged["name"] == "Ilkas Onkel" and "Der Onkel" in merged["aliases"]
+    assert client.get(f"/api/figures/{figures['Der Onkel']['id']}").status_code == 404
+    assert client.post(f"/api/figures/{jonte['id']}/merge", json={"into": jonte["id"]}).status_code == 422
+
+
+def test_api_run_needs_model(settings):
+    settings.llm_model = ""
+    with TestClient(main.create_app(settings, llm_factory=FakeModel)) as c:
+        c.post("/api/import?filename=b.txt", content=(DATA / "beispielroman.txt").read_bytes())
+        r = c.post("/api/bible/run")
+        assert r.status_code == 409 and "LLM_MODEL" in r.json()["detail"]
+
+
+def test_import_that_removes_a_chapter_removes_its_proposals(conn):
+    read(conn)
+    store.set_status(conn, "figure", figure_id(conn, "Ilka"), "confirmed")
+    without_k3 = (DATA / "beispielroman.txt").read_text(encoding="utf-8").split("Sturmflut")[0]
+    s = import_text(conn, without_k3, file_name="kurz.txt", file_sha256="3")
+    assert s.removed == [K3]
+    assert "Dr. Hansen" not in names(conn, "all") and "Ilkas Onkel" not in names(conn, "all")
+    assert "Ilka Brenner" in names(conn, "confirmed")
+    assert conn.execute("SELECT count(*) FROM bible_reading").fetchone()[0] == 2

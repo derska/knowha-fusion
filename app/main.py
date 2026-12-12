@@ -6,20 +6,24 @@ Start (Entwicklung): uv run uvicorn app.main:app --reload
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from app import db
+from app.bible import store as bible
+from app.bible.extract import ChatClient
+from app.bible.job import BibleJob
 from app.config import REPO_ROOT, Settings, get_settings
 from app.importer.sync import NoChaptersError, import_bytes
-from app.llm.client import server_health
+from app.llm.client import LLMClient, server_health
 from app.search.passages import MAX_LIMIT, QueryError, search_passages
 
 # Obergrenze für hochgeladene Exporte. Das Manuskript hat rund 0,8 MB; das Vielfache lässt Raum zum Wachsen.
@@ -113,7 +117,122 @@ def latest_import(conn: Conn) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+# --- Story-Bibel: Figuren und Beziehungen (app/bible/) ----------------------------------------
+
+Status = Literal["proposed", "confirmed", "rejected"]
+
+
+class FigureChange(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    status: Status | None = None
+
+
+class RelationChange(BaseModel):
+    status: Status
+
+
+class Merge(BaseModel):
+    into: int
+
+
+def _job(request: Request) -> BibleJob:
+    return request.app.state.bible_job
+
+
+@router.get("/bible")
+def bible_overview(request: Request, conn: Conn) -> dict[str, Any]:
+    """Lesestand der Kapitel, Zahl der Figuren und Beziehungen je Status, laufender Lauf."""
+    return {**bible.overview(conn), "to_read": len(bible.chapters_to_read(conn)), "job": _job(request).snapshot()}
+
+
+@router.post("/bible/run")
+def bible_run(request: Request, conn: Conn, chapter_id: int | None = None, everything: bool = False) -> dict[str, Any]:
+    """Lauf starten: ohne Angabe die Kapitel, die neu oder geändert sind (oder mit Fehler endeten);
+    chapter_id liest genau dieses Kapitel neu, everything=true alle."""
+    if not request.app.state.settings.llm_model:
+        raise HTTPException(status_code=409, detail="Kein Sprachmodell eingestellt (LLM_MODEL fehlt)")
+    if chapter_id is not None:
+        if not conn.execute("SELECT 1 FROM chapter WHERE id = ?", (chapter_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Kapitel nicht gefunden")
+        ids = [chapter_id]
+    elif everything:
+        ids = [r[0] for r in conn.execute("SELECT id FROM chapter ORDER BY ordinal")]
+    else:
+        ids = [r["id"] for r in bible.chapters_to_read(conn)]
+    if not ids:
+        raise HTTPException(status_code=409, detail="Alle Kapitel sind gelesen, nichts zu tun")
+    if not _job(request).start(ids):
+        raise HTTPException(status_code=409, detail="Es läuft schon ein Lesedurchgang")
+    return _job(request).snapshot()
+
+
+@router.post("/bible/stop")
+def bible_stop(request: Request) -> dict[str, Any]:
+    """Nach dem Kapitel anhalten, das gerade gelesen wird."""
+    _job(request).stop()
+    return _job(request).snapshot()
+
+
+@router.get("/figures")
+def figures(conn: Conn, status: Literal["open", "all", "proposed", "confirmed", "rejected"] = "open") -> list[dict]:
+    return bible.figure_list(conn, status)
+
+
+@router.get("/figures/{figure_id}")
+def figure(conn: Conn, figure_id: int) -> dict[str, Any]:
+    try:
+        return bible.figure_detail(conn, figure_id)
+    except bible.NotFound:
+        raise HTTPException(status_code=404, detail="Figur nicht gefunden") from None
+
+
+@router.patch("/figures/{figure_id}")
+def change_figure(conn: Conn, figure_id: int, change: FigureChange) -> dict[str, Any]:
+    try:
+        if change.name is not None:
+            bible.rename_figure(conn, figure_id, change.name)
+        if change.status is not None:
+            bible.set_status(conn, "figure", figure_id, change.status)
+        return bible.figure_detail(conn, figure_id)
+    except bible.NotFound:
+        raise HTTPException(status_code=404, detail="Figur nicht gefunden") from None
+    except bible.NameTaken as exc:
+        raise HTTPException(status_code=409, detail=f"Der Name gehört schon zur Figur „{exc.figure_name}“. "
+                                                    "Sollen beide zusammengeführt werden?") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@router.patch("/relations/{relation_id}")
+def change_relation(conn: Conn, relation_id: int, change: RelationChange) -> dict[str, Any]:
+    try:
+        bible.set_status(conn, "relation", relation_id, change.status)
+    except bible.NotFound:
+        raise HTTPException(status_code=404, detail="Beziehung nicht gefunden") from None
+    return {"id": relation_id, "status": change.status}
+
+
+@router.post("/figures/{figure_id}/merge")
+def merge_figure(conn: Conn, figure_id: int, merge: Merge) -> dict[str, Any]:
+    """figure_id geht in merge.into auf; Antwort ist die zusammengeführte Figur."""
+    try:
+        bible.merge_figures(conn, figure_id, merge.into)
+        return bible.figure_detail(conn, merge.into)
+    except bible.NotFound:
+        raise HTTPException(status_code=404, detail="Figur nicht gefunden") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+def _llm_factory(settings: Settings) -> Callable[[], ChatClient]:
+    def make() -> ChatClient:
+        return LLMClient(base_url=settings.llm_base_url, api_key=settings.llm_api_key, model=settings.llm_model,
+                         timeout_s=settings.llm_timeout_s, max_attempts=settings.llm_max_attempts)
+    return make
+
+
+def create_app(settings: Settings | None = None, llm_factory: Callable[[], ChatClient] | None = None) -> FastAPI:
+    """llm_factory ersetzt in Tests den echten Client für strata."""
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         s: Settings = app.state.settings
@@ -126,7 +245,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
 
     app = FastAPI(title="knowha-fusion", lifespan=lifespan)
-    app.state.settings = settings or get_settings()
+    app.state.settings = s = settings or get_settings()
+    app.state.bible_job = BibleJob(s.db_path, llm_factory or _llm_factory(s), s.llm_model)
     app.include_router(router)
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
     return app

@@ -9,12 +9,14 @@
 <body>
 <header class="topbar">
   <p class="brand">knowha-fusion</p>
-  <!-- Später: <nav aria-label="Ansichten"> mit Suchen, Fragen, Überarbeiten, Schreiben, Story-Bibel.
-       Jede Ansicht ist dann ein eigenes <section class="view"> in <main>. -->
+  <nav aria-label="Ansichten" class="views-nav">
+    <a href="#suche" data-nav="search">Stellen suchen</a>
+    <a href="#figuren" data-nav="figures">Figuren</a>
+  </nav>
 </header>
 
 <main>
-  <section class="view panel" id="view-search" aria-labelledby="search-title">
+  <section class="view panel" id="view-search" data-view="search" aria-labelledby="search-title">
     <h1 id="search-title">Stellen suchen</h1>
 
     <form id="search-form" class="search" role="search">
@@ -55,7 +57,7 @@
     <ol id="hits" class="hits"></ol>
   </section>
 
-  <details class="panel quiet" id="import-panel">
+  <details class="panel quiet" id="import-panel" data-view="search">
     <summary>Manuskript einlesen</summary>
     <p class="hint">Den Textexport aus Papyrus (.txt) wählen. Zuerst zeigt die Seite, was sich ändern würde;
       erst „Übernehmen“ schreibt in die Datenbank. Die Papyrus-Datei selbst bleibt unberührt.</p>
@@ -86,7 +88,7 @@
     </details>
   </details>
 
-  <details class="panel quiet" id="chapters-panel">
+  <details class="panel quiet" id="chapters-panel" data-view="search">
     <summary>Kapitelübersicht <span id="chapters-count" class="muted"></span></summary>
     <p class="hint">Zum Abgleich mit Papyrus: Stimmen Anzahl, Reihenfolge und Titel?</p>
     <div class="table-wrap">
@@ -96,6 +98,41 @@
       </table>
     </div>
   </details>
+
+  <section class="view panel" id="view-figures" data-view="figures" aria-labelledby="figures-title" hidden>
+    <h1 id="figures-title">Figuren und Beziehungen</h1>
+    <p class="hint">Das lokale Sprachmodell liest Kapitel für Kapitel und schlägt Figuren und ihre Beziehungen vor,
+      jede Angabe mit einem Zitat als Beleg. Angaben, deren Zitat nicht im Kapitel steht, werden verworfen.
+      Du entscheidest: bestätigen, verwerfen, umbenennen oder zwei Einträge zusammenführen.</p>
+
+    <div class="preview bible-run">
+      <p id="bible-state" class="summary" aria-live="polite">wird geladen …</p>
+      <progress id="bible-progress" max="1" value="0" hidden></progress>
+      <div class="actions run-actions">
+        <label class="visually-hidden" for="bible-chapter">Was gelesen werden soll</label>
+        <select id="bible-chapter" class="field">
+          <option value="">neue und geänderte Kapitel</option>
+        </select>
+        <button id="bible-start" type="button" class="btn">Lesen lassen</button>
+        <button id="bible-stop" type="button" class="btn secondary" hidden>Anhalten</button>
+      </div>
+      <ul id="bible-errors" class="warn-list" hidden></ul>
+    </div>
+
+    <div class="results-head">
+      <p id="figures-summary" class="summary" aria-live="polite"></p>
+      <fieldset id="figure-filter" class="sort">
+        <legend>Zeigen</legend>
+        <label><input type="radio" name="figure-status" value="open" checked> offen und bestätigt</label>
+        <label><input type="radio" name="figure-status" value="proposed"> nur Vorschläge</label>
+        <label><input type="radio" name="figure-status" value="confirmed"> bestätigt</label>
+        <label><input type="radio" name="figure-status" value="rejected"> verworfen</label>
+      </fieldset>
+    </div>
+    <ul id="figure-list" class="figure-list"></ul>
+
+    <article id="figure-detail" class="figure-detail" hidden aria-live="polite"></article>
+  </section>
 </main>
 
 <footer class="panel quiet status">

@@ -515,3 +515,233 @@ a {
 .btn[hidden] {
   display: none;
 }
+
+/* --- Navigation ------------------------------------------------------------------------------ */
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 1.5rem;
+}
+
+.views-nav {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.views-nav a {
+  padding: 0.35rem 0.75rem;
+  color: var(--muted);
+  text-decoration: none;
+  border-radius: var(--radius-small);
+}
+
+.views-nav a:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.views-nav a[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);   /* nicht nur über Farbe erkennbar */
+}
+
+/* --- Figuren --------------------------------------------------------------------------------- */
+
+.field {
+  font: inherit;
+  color: var(--ink);
+  background: var(--field);
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius-small);
+  padding: 0.45rem 0.6rem;
+  max-width: 100%;
+}
+
+.field option {
+  color: var(--ink);
+  background: var(--panel-solid);
+}
+
+.run-actions {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+progress {
+  width: 100%;
+  height: 0.6rem;
+  margin: 0 0 0.5rem;
+  accent-color: var(--accent);
+}
+
+.btn.small {
+  padding: 0.3rem 0.75rem;
+  font-size: 0.9rem;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.05rem 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border: 1px solid var(--field-border);
+  border-radius: 999px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.badge.confirmed {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.badge.rejected {
+  text-decoration: line-through;
+}
+
+.figure-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.5rem;
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+}
+
+.figure-btn {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.6rem 0.8rem;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  cursor: pointer;
+}
+
+.figure-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.figure-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.figure-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.figure-name {
+  font-weight: 600;
+}
+
+.figure-meta {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.figure-detail {
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--line);
+}
+
+.figure-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.figure-head h2 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+
+h3 {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.description {
+  max-width: 68ch;
+}
+
+.inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+}
+
+.evidence,
+.relations {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.evidence li,
+.relations > li {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.evidence .where {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.evidence blockquote {
+  margin: 0.3rem 0 0;
+  padding-left: 0.9rem;
+  border-left: 3px solid var(--field-border);
+  max-width: 68ch;
+  font-family: var(--font-prose);
+  font-size: 1.075rem;
+  line-height: 1.6;
+}
+
+.evidence .note {
+  margin: 0.3rem 0 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.relation-line {
+  margin: 0;
+}
+
+.relation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+}
+
+.link-btn {
+  font: inherit;
+  padding: 0;
+  color: var(--focus);
+  background: none;
+  border: 0;
+  text-decoration: underline;
+  cursor: pointer;
+}

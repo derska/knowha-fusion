@@ -1,6 +1,7 @@
 "use strict";
 
-// Startseite: Passagensuche, Kapitelübersicht, technischer Zustand. Ohne Build-Schritt, ohne Bibliotheken.
+// Startseite: Passagensuche, Kapitelübersicht, Import, Figuren, technischer Zustand.
+// Ohne Build-Schritt, ohne Bibliotheken.
 // Text aus der Datenbank wird nur als textContent eingesetzt, nie als HTML.
 
 const de = (n) => n.toLocaleString("de-DE");
@@ -11,14 +12,38 @@ function warn(el, text) {
   el.className = "warn";
 }
 
+async function responseError(r) {
+  let detail = `HTTP ${r.status}`;
+  try {
+    const body = await r.json();
+    if (typeof body.detail === "string") detail = body.detail;
+    else if (Array.isArray(body.detail)) detail = "Eingabe ungültig";
+  } catch (e) { /* kein JSON */ }
+  return new Error(detail);
+}
+
 async function getJson(url) {
   const r = await fetch(url);
-  if (!r.ok) {
-    let detail = `HTTP ${r.status}`;
-    try { detail = (await r.json()).detail || detail; } catch (e) { /* kein JSON */ }
-    throw new Error(detail);
-  }
+  if (!r.ok) throw await responseError(r);
   return r.json();
+}
+
+async function sendJson(url, method, body) {
+  const init = { method };
+  if (body !== undefined) {
+    init.headers = { "Content-Type": "application/json" };
+    init.body = JSON.stringify(body);
+  }
+  const r = await fetch(url, init);
+  if (!r.ok) throw await responseError(r);
+  return r.json();
+}
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
 }
 
 // Technische Probleme sammeln und in der Fußzeile kurz anzeigen, ohne die Suche zu stören
@@ -324,7 +349,348 @@ function setupImport() {
   });
 }
 
+// --- Figuren und Beziehungen (Story-Bibel) ---------------------------------------------------
+
+const STATUS_LABEL = { proposed: "Vorschlag", confirmed: "bestätigt", rejected: "verworfen" };
+const POLL_MS = 2000;
+let bibleTimer = null;
+let bibleWasRunning = false;
+let pollCount = 0;
+let selectedFigure = null;
+let chapterOptionsFilled = false;
+
+function badge(status) {
+  return el("span", STATUS_LABEL[status] || status, `badge ${status}`);
+}
+
+async function fillChapterOptions() {
+  if (chapterOptionsFilled) return;
+  const select = $("bible-chapter");
+  try {
+    const rows = await getJson("api/chapters");
+    const options = rows.map((c) => {
+      const o = el("option", `nur Kapitel ${c.ordinal}: ${c.title}`);
+      o.value = String(c.id);
+      return o;
+    });
+    const all = el("option", "alle Kapitel neu");
+    all.value = "all";
+    select.append(...options, all);
+    chapterOptionsFilled = true;
+  } catch (e) { /* Auswahl bleibt bei „neue und geänderte Kapitel“ */ }
+}
+
+async function loadBible() {
+  clearTimeout(bibleTimer);
+  const state = $("bible-state");
+  const progress = $("bible-progress");
+  const start = $("bible-start");
+  const stop = $("bible-stop");
+  try {
+    const b = await getJson("api/bible");
+    const job = b.job;
+    const ch = b.chapters;
+    state.className = "summary";
+    if (job.running) {
+      const halting = job.stop_requested ? " Hält nach diesem Kapitel an." : "";
+      state.textContent = `Liest ${job.current ?? "…"}: ${de(job.done)} von ${de(job.total)} Kapiteln fertig.${halting}`;
+      progress.hidden = false;
+      progress.max = job.total || 1;
+      progress.value = job.done;
+      start.hidden = true;
+      stop.hidden = false;
+      stop.disabled = job.stop_requested;
+      bibleWasRunning = true;
+      pollCount += 1;
+      if (pollCount % 3 === 0) loadFigures();
+      bibleTimer = setTimeout(loadBible, POLL_MS);
+    } else {
+      progress.hidden = true;
+      start.hidden = false;
+      stop.hidden = true;
+      start.disabled = ch.total === 0;
+      if (!ch.total) {
+        state.textContent = "Noch kein Manuskript importiert. Zuerst unter „Stellen suchen“ den Export einlesen.";
+      } else {
+        const open = b.to_read ? `, ${de(b.to_read)} noch zu lesen (neu, geändert oder mit Fehler)` : ", alle aktuell";
+        let text = `${de(ch.current)} von ${de(ch.total)} Kapiteln gelesen${open}.`;
+        if (job.finished_at) {
+          text += ` Letzter Lauf: ${de(job.done)} Kapitel gelesen, dabei ${de(job.figures)} Angaben zu Figuren und ` +
+            `${de(job.relations)} zu Beziehungen übernommen, ${de(job.dropped)} ohne Beleg verworfen.`;
+        }
+        state.textContent = text;
+      }
+      if (bibleWasRunning) {
+        bibleWasRunning = false;
+        loadFigures();
+        if (selectedFigure) showFigure(selectedFigure, false);
+      }
+    }
+    const errors = job.running ? job.errors
+      : b.chapter_errors.map((e) => `Kapitel ${e.ordinal} „${e.title}“: ${e.error}`);
+    fillList($("bible-errors"), errors);
+  } catch (e) {
+    warn(state, `Stand nicht lesbar: ${e.message}`);
+  }
+}
+
+async function startReading() {
+  const value = $("bible-chapter").value;
+  const params = new URLSearchParams();
+  if (value === "all") {
+    if (!confirm("Alle Kapitel neu lesen lassen? Das dauert je Kapitel etwa eine halbe Minute. " +
+                 "Bestätigte und verworfene Angaben bleiben erhalten.")) return;
+    params.set("everything", "true");
+  } else if (value) {
+    params.set("chapter_id", value);
+  }
+  try {
+    await sendJson(`api/bible/run?${params}`, "POST");
+  } catch (e) {
+    warn($("bible-state"), e.message);
+    return;
+  }
+  pollCount = 0;
+  bibleWasRunning = true;  // auch ein sehr kurzer Lauf soll danach die Liste auffrischen
+  loadBible();
+}
+
+function figureItem(f) {
+  const li = document.createElement("li");
+  const b = el("button", null, "figure-btn");
+  b.type = "button";
+  b.setAttribute("aria-pressed", String(f.id === selectedFigure));
+  b.dataset.id = String(f.id);
+  const where = f.chapters ? `${de(f.chapters)} Kap., ab Kap. ${f.first_chapter}` : "ohne eigenen Beleg";
+  const top = el("span", null, "figure-top");
+  top.append(el("span", f.name, "figure-name"));
+  if (f.status !== "proposed") top.append(badge(f.status));
+  b.append(top, el("span", where, "figure-meta"));
+  if (f.aliases.length) b.append(el("span", `auch: ${f.aliases.join(", ")}`, "figure-meta"));
+  b.addEventListener("click", () => showFigure(f.id));
+  li.append(b);
+  return li;
+}
+
+function currentFigureFilter() {
+  return document.querySelector('input[name="figure-status"]:checked')?.value || "open";
+}
+
+async function loadFigures() {
+  const list = $("figure-list");
+  const summary = $("figures-summary");
+  const status = currentFigureFilter();
+  try {
+    const figs = await getJson(`api/figures?status=${encodeURIComponent(status)}`);
+    summary.className = "summary";
+    summary.textContent = figs.length ? `${de(figs.length)} Figuren, häufige zuerst`
+      : status === "open" ? "Noch keine Figuren. Lass die Kapitel oben lesen." : "Keine Figuren in dieser Auswahl.";
+    list.replaceChildren(...figs.map(figureItem));
+  } catch (e) {
+    warn(summary, `Figuren nicht lesbar: ${e.message}`);
+  }
+}
+
+function markSelected() {
+  for (const b of document.querySelectorAll("#figure-list .figure-btn")) {
+    b.setAttribute("aria-pressed", String(Number(b.dataset.id) === selectedFigure));
+  }
+}
+
+function evidenceList(items) {
+  const ol = el("ol", null, "evidence");
+  for (const e of items) {
+    const li = document.createElement("li");
+    const where = el("p", `Kapitel ${e.chapter_ordinal} · ${e.chapter_title} · Absatz ${e.paragraph}`, "where");
+    const link = el("a", "im Text zeigen");
+    link.href = `?${new URLSearchParams({ q: e.quote, mode: "exact", sort: "book" })}#suche`;
+    where.append(" · ", link);
+    li.append(where, el("blockquote", e.quote, "text"));
+    if (e.note) li.append(el("p", e.note, "note"));
+    ol.append(li);
+  }
+  return ol;
+}
+
+function actionButton(label, onClick, secondary = true) {
+  const b = el("button", label, secondary ? "btn secondary small" : "btn small");
+  b.type = "button";
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+async function showFigure(id, scroll = true) {
+  selectedFigure = id;
+  markSelected();
+  const box = $("figure-detail");
+  box.hidden = false;
+  const token = ++renderToken;
+  try {
+    const f = await getJson(`api/figures/${id}`);
+    if (token !== renderToken) return;  // inzwischen andere Figur gewählt
+    await renderFigure(f);
+    if (scroll) box.scrollIntoView({ block: "start", behavior: "smooth" });
+  } catch (e) {
+    box.replaceChildren(el("p", `Figur nicht lesbar: ${e.message}`, "warn"));
+  }
+}
+
+async function figureAction(request, msg) {
+  try {
+    const f = await request();
+    if (f && f.id) {
+      selectedFigure = f.id;
+      await renderFigure(f);
+    }
+    loadFigures();
+    loadBible();
+  } catch (e) {
+    warn(msg, e.message);
+  }
+}
+
+// Zählt Darstellungen der Detailansicht: Kommt eine ältere Antwort erst nach einer neueren an, wird sie verworfen
+let renderToken = 0;
+
+async function renderFigure(f) {
+  const token = ++renderToken;
+  const box = $("figure-detail");
+  const msg = el("p", null, "summary");
+  msg.setAttribute("aria-live", "polite");
+
+  const head = el("div", null, "figure-head");
+  head.append(el("h2", f.name), badge(f.status));
+  const parts = [head];
+  if (f.aliases.length) parts.push(el("p", `Auch genannt: ${f.aliases.join(", ")}`, "muted"));
+  if (f.description) parts.push(el("p", f.description, "description"));
+
+  const patch = (body) => () => figureAction(() => sendJson(`api/figures/${f.id}`, "PATCH", body), msg);
+  const decide = el("div", null, "actions");
+  if (f.status !== "confirmed") decide.append(actionButton("Bestätigen", patch({ status: "confirmed" }), false));
+  if (f.status !== "rejected") decide.append(actionButton("Verwerfen", patch({ status: "rejected" })));
+  if (f.status !== "proposed") decide.append(actionButton("Wieder als Vorschlag", patch({ status: "proposed" })));
+  parts.push(decide, msg);
+
+  // Umbenennen und Zusammenführen: eingeklappt, damit die Entscheidung im Vordergrund steht
+  const edit = el("details", null, "tips");
+  edit.append(el("summary", "Umbenennen oder zusammenführen"));
+  const rename = el("form", null, "inline-form");
+  const nameInput = el("input", null, "field");
+  nameInput.value = f.name;
+  nameInput.id = `rename-${f.id}`;
+  const nameLabel = el("label", "Name");
+  nameLabel.htmlFor = nameInput.id;
+  const renameBtn = el("button", "Umbenennen", "btn secondary small");
+  renameBtn.type = "submit";
+  rename.append(nameLabel, nameInput, renameBtn);
+  rename.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const name = nameInput.value.trim();
+    if (name && name !== f.name) patch({ name })();
+  });
+
+  const merge = el("form", null, "inline-form");
+  const select = el("select", null, "field");
+  select.id = `merge-${f.id}`;
+  const mergeLabel = el("label", "Dieselbe Figur wie");
+  mergeLabel.htmlFor = select.id;
+  const mergeBtn = el("button", "Zusammenführen", "btn secondary small");
+  mergeBtn.type = "submit";
+  merge.append(mergeLabel, select, mergeBtn);
+  try {
+    const others = (await getJson("api/figures?status=open")).filter((o) => o.id !== f.id);
+    others.sort((a, b) => a.name.localeCompare(b.name, "de"));
+    select.append(...others.map((o) => {
+      const opt = el("option", o.name);
+      opt.value = String(o.id);
+      return opt;
+    }));
+    mergeBtn.disabled = others.length === 0;
+  } catch (e) {
+    mergeBtn.disabled = true;
+  }
+  merge.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const target = select.selectedOptions[0];
+    if (!target) return;
+    if (!confirm(`„${f.name}“ mit „${target.textContent}“ zusammenführen? Namen, Belege und Beziehungen ` +
+                 `wandern zu „${target.textContent}“, dieser Eintrag verschwindet.`)) return;
+    figureAction(() => sendJson(`api/figures/${f.id}/merge`, "POST", { into: Number(target.value) }), msg);
+  });
+  edit.append(rename, el("p", "Zusammenführen: Namen, Belege und Beziehungen wandern zur gewählten Figur.", "hint"),
+    merge);
+  parts.push(edit);
+
+  parts.push(el("h3", `Beziehungen (${de(f.relations.length)})`));
+  if (!f.relations.length) parts.push(el("p", "Keine.", "muted"));
+  const rels = el("ul", null, "relations");
+  for (const r of f.relations) {
+    const li = document.createElement("li");
+    const line = el("p", null, "relation-line");
+    const other = el("button", r.other.name, "link-btn");
+    other.type = "button";
+    other.addEventListener("click", () => showFigure(r.other.id));
+    const kind = el("strong", r.kind);
+    if (r.direction === "out") line.append(`${f.name} → `, other, ": ", kind);
+    else line.append(other, ` → ${f.name}: `, kind);
+    line.append(" ", badge(r.status));
+    const act = el("span", null, "relation-actions");
+    const setRel = (status) => () => figureAction(async () => {
+      await sendJson(`api/relations/${r.id}`, "PATCH", { status });
+      return getJson(`api/figures/${f.id}`);
+    }, msg);
+    if (r.status !== "confirmed") act.append(actionButton("Bestätigen", setRel("confirmed")));
+    if (r.status !== "rejected") act.append(actionButton("Verwerfen", setRel("rejected")));
+    if (r.status !== "proposed") act.append(actionButton("Wieder als Vorschlag", setRel("proposed")));
+    li.append(line, act);
+    if (r.evidence.length) {
+      const ev = el("details", null, "tips");
+      ev.append(el("summary", `Belege (${de(r.evidence.length)})`), evidenceList(r.evidence));
+      li.append(ev);
+    }
+    rels.append(li);
+  }
+  parts.push(rels);
+
+  parts.push(el("h3", `Belege (${de(f.evidence.length)})`));
+  parts.push(f.evidence.length ? evidenceList(f.evidence)
+    : el("p", "Keine eigenen Belege (mehr). Die Figur bleibt, weil du über sie entschieden hast oder eine Beziehung auf sie verweist.", "muted"));
+  if (token !== renderToken) return;
+  box.replaceChildren(...parts);
+}
+
+function setupFigures() {
+  $("bible-start").addEventListener("click", startReading);
+  $("bible-stop").addEventListener("click", async () => {
+    try { await sendJson("api/bible/stop", "POST"); } catch (e) { /* Stand zeigt es */ }
+    loadBible();
+  });
+  $("figure-filter").addEventListener("change", loadFigures);
+}
+
+function openFigures() {
+  fillChapterOptions();
+  loadBible();
+  loadFigures();
+}
+
+// --- Ansichten: über die Adresse (#suche, #figuren), damit Zurück und Lesezeichen funktionieren ----
+
+function showView() {
+  const view = location.hash === "#figuren" ? "figures" : "search";
+  for (const node of document.querySelectorAll("[data-view]")) node.hidden = node.dataset.view !== view;
+  for (const a of document.querySelectorAll("[data-nav]")) {
+    if (a.dataset.nav === view) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  if (view === "figures") openFigures();
+  else clearTimeout(bibleTimer);
+}
+
 setupSearch();
 setupImport();
+setupFigures();
+window.addEventListener("hashchange", showView);
+showView();
 loadStatus();
 loadImport();

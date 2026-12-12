@@ -128,6 +128,8 @@ Größenordnung: 830 KB Text ergeben etwa 2.000–2.500 Story-Chunks und 10.000�
 - **Reranker zunächst weglassen** und erst mit dem Testkatalog entscheiden, ob er sich lohnt. Die hybride Suche (FTS5 + Vektor) gleicht einen Teil seines Nutzens aus.
 - Ob die ≈ 4 GB freier RAM real sind oder ob ein Teil davon Cache ist, den das System freigeben kann, ist mit `free -h` auf dem Server zu prüfen. Falls es zu eng wird: strata die Arena um einige GB verkleinern lassen (Entscheidung des Autors, strata-Einstellung).
 
+**Nachtrag 2026-12-12, strata umgestellt:** Adresse jetzt `http://192.168.1.208:1234/v1`, **ohne API-Key**, Modell `qwen4-35b-a3b-ud-q8_k_xl` (8-Bit). Kontext weiter 131.072 Tokens, davon 32.768 KV-resident (int8). GPU 31,2 von 31,8 GB belegt, RAM 50,5 von 62,2 GB belegt (≈ 11 GB frei, Embeddings auf der CPU passen damit besser als oben befürchtet). Ein Messaufruf (Figuren und Beziehungen aus Kapitel 2 des erfundenen Beispielromans, JSON-Schema): 547 Tokens ein, 1.565 aus (davon ein Großteil Denkphase), **6,1 s**, gültiges JSON beim ersten Versuch, alle 8 Belege wörtlich im Kapiteltext. Beobachtung: Das Modell nennt neben festen Beziehungen auch Handlungen im Moment („bringt Tee“, „schweigt über den Umschlag“). Das Schema der Story-Bibel muss Beziehungen und Ereignisse trennen.
+
 **Kontextbedarf und Modell passen zusammen:** Für Auskunft, Überarbeiten und Schreiben reichen 32.000 Tokens. Das deckt sich mit dem residenten KV-Cache von strata. Die Frage „Was passt zusammen in 32 GB?“ stellt sich damit nicht mehr: Die GPU gehört strata, die Suche läuft auf der CPU.
 
 ## 5. Empfehlung

@@ -1,0 +1,308 @@
+"""Story-Bibel in SQLite: Vorschläge des Modells übernehmen, prüfen, bestätigen, zusammenführen.
+
+Grundsätze (Muster Vorschlag → Beleg → Bestätigung aus duke-knowha, stark vereinfacht):
+- Jede Angabe braucht ein Zitat, das wörtlich im Kapitel steht. Sonst wird sie verworfen (gezählt in „dropped“).
+- Figuren werden über ihre Namen wiedergefunden (figure_alias.alias_key), auch kapitelübergreifend.
+- Wird ein Kapitel neu gelesen, fallen seine alten Belege weg. Vorschläge ohne Beleg verschwinden dann;
+  was der Autor bestätigt oder verworfen hat, bleibt mit seinem Status erhalten.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any
+
+from app.bible.extract import PROMPT_VERSION, Extraction
+from app.bible.quotes import locate, name_key
+from app.search.passages import chapter_paragraphs
+
+STATUSES = ("proposed", "confirmed", "rejected")
+# Bezeichnungen, die keine Figur benennen (das Modell liefert sie trotz Anweisung gelegentlich als Alias)
+_NOT_A_NAME = {name_key(w) for w in (
+    "ich du er sie es wir ihr man mich dich ihn ihm ihnen uns euch sich jemand niemand alle beide "
+    "der die das ein eine einer mann frau kind junge mädchen").split()}
+
+
+class NotFound(LookupError):
+    pass
+
+
+@dataclass
+class NameTaken(Exception):
+    figure_id: int
+    figure_name: str
+
+
+@contextmanager
+def _transaction(conn: sqlite3.Connection):
+    try:
+        yield
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+
+
+def _usable(alias: str) -> bool:
+    key = name_key(alias)
+    return len(key) >= 2 and key not in _NOT_A_NAME
+
+
+# --- Lesestand der Kapitel --------------------------------------------------------------------
+
+def chapters_to_read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Kapitel, die noch nie, mit anderem Text, mit anderem Prompt oder mit Fehler gelesen wurden."""
+    return conn.execute(
+        "SELECT c.id, c.ordinal, c.title FROM chapter c LEFT JOIN bible_reading b ON b.chapter_id = c.id "
+        "WHERE b.chapter_id IS NULL OR b.content_hash <> c.content_hash OR b.prompt_version <> ? "
+        "OR b.status = 'error' ORDER BY c.ordinal", (PROMPT_VERSION,)).fetchall()
+
+
+def overview(conn: sqlite3.Connection) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT count(*) AS total, "
+        "coalesce(sum(b.status = 'ok' AND b.content_hash = c.content_hash AND b.prompt_version = ?), 0) AS current, "
+        "coalesce(sum(b.status = 'ok' AND (b.content_hash <> c.content_hash OR b.prompt_version <> ?)), 0) "
+        "AS outdated, "
+        "coalesce(sum(b.status = 'error'), 0) AS errors, coalesce(sum(b.chapter_id IS NULL), 0) AS unread "
+        "FROM chapter c LEFT JOIN bible_reading b ON b.chapter_id = c.id", (PROMPT_VERSION, PROMPT_VERSION)).fetchone()
+    counts = {t: {s: 0 for s in STATUSES} for t in ("figure", "relation")}
+    for table in counts:
+        for status, n in conn.execute(f"SELECT status, count(*) FROM {table} GROUP BY status"):
+            counts[table][status] = n
+    errors = [dict(r) for r in conn.execute(
+        "SELECT c.id AS chapter_id, c.ordinal, c.title, b.error FROM bible_reading b "
+        "JOIN chapter c ON c.id = b.chapter_id WHERE b.status = 'error' ORDER BY c.ordinal")]
+    return {"chapters": dict(row), "figures": counts["figure"], "relations": counts["relation"],
+            "chapter_errors": errors}
+
+
+def record_error(conn: sqlite3.Connection, chapter_id: int, content_hash: str, error: str) -> None:
+    """Fehler vermerken; die Belege aus einem früheren Lesen bleiben stehen."""
+    with _transaction(conn):
+        conn.execute(
+            "INSERT INTO bible_reading (chapter_id, content_hash, prompt_version, status, error) "
+            "VALUES (?, ?, ?, 'error', ?) ON CONFLICT (chapter_id) DO UPDATE SET content_hash = excluded.content_hash, "
+            "prompt_version = excluded.prompt_version, status = 'error', error = excluded.error, "
+            "read_at = excluded.read_at", (chapter_id, content_hash, PROMPT_VERSION, error))
+
+
+# --- Vorschläge übernehmen --------------------------------------------------------------------
+
+def _find(conn: sqlite3.Connection, names: list[str]) -> int | None:
+    for name in names:
+        row = conn.execute("SELECT figure_id FROM figure_alias WHERE alias_key = ?", (name_key(name),)).fetchone()
+        if row:
+            return row[0]
+    return None
+
+
+def _add_aliases(conn: sqlite3.Connection, figure_id: int, names: list[str]) -> None:
+    for name in names:
+        if _usable(name):
+            conn.execute("INSERT OR IGNORE INTO figure_alias (figure_id, alias, alias_key) VALUES (?, ?, ?)",
+                         (figure_id, name, name_key(name)))
+
+
+def _figure(conn: sqlite3.Connection, name: str, aliases: list[str], description: str = "") -> int:
+    """Vorhandene Figur zu einem der Namen, sonst eine neue (vorgeschlagen)."""
+    names = [n for n in [name, *aliases] if _usable(n)]
+    figure_id = _find(conn, names)
+    if figure_id is None:
+        figure_id = conn.execute("INSERT INTO figure (name, description) VALUES (?, ?)",
+                                 (name, description)).lastrowid
+    _add_aliases(conn, figure_id, names)
+    return figure_id
+
+
+def _evidence(conn: sqlite3.Connection, chapter_id: int, paragraph: int, quote: str, note: str, *,
+              figure_id: int | None = None, relation_id: int | None = None, call_id: int | None = None) -> None:
+    exists = conn.execute(
+        "SELECT 1 FROM evidence WHERE chapter_id = ? AND paragraph = ? AND quote = ? "
+        "AND figure_id IS ? AND relation_id IS ?", (chapter_id, paragraph, quote, figure_id, relation_id)).fetchone()
+    if not exists:
+        conn.execute("INSERT INTO evidence (chapter_id, paragraph, quote, note, figure_id, relation_id, llm_call_id) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)", (chapter_id, paragraph, quote, note, figure_id, relation_id,
+                                                      call_id))
+
+
+def _relation(conn: sqlite3.Connection, source: int, target: int, kind: str) -> int:
+    key = name_key(kind)
+    row = conn.execute("SELECT id FROM relation WHERE from_id = ? AND to_id = ? AND kind_key = ?",
+                       (source, target, key)).fetchone()
+    if row:
+        return row[0]
+    return conn.execute("INSERT INTO relation (from_id, to_id, kind, kind_key) VALUES (?, ?, ?, ?)",
+                        (source, target, kind, key)).lastrowid
+
+
+def cleanup(conn: sqlite3.Connection) -> None:
+    """Vorschläge ohne Beleg entfernen. Bestätigtes und Verworfenes bleibt, auch ohne Beleg."""
+    conn.execute("DELETE FROM relation WHERE status = 'proposed' "
+                 "AND NOT EXISTS (SELECT 1 FROM evidence e WHERE e.relation_id = relation.id)")
+    conn.execute("DELETE FROM figure WHERE status = 'proposed' "
+                 "AND NOT EXISTS (SELECT 1 FROM evidence e WHERE e.figure_id = figure.id) "
+                 "AND NOT EXISTS (SELECT 1 FROM relation r WHERE r.from_id = figure.id OR r.to_id = figure.id)")
+
+
+def apply_extraction(conn: sqlite3.Connection, chapter_id: int, content_hash: str,
+                     extraction: Extraction) -> dict[str, int] | None:
+    """Vorschläge eines Kapitels übernehmen. None, wenn sich das Kapitel inzwischen geändert hat (dann nichts
+    schreiben, beim nächsten Lauf neu lesen)."""
+    with _transaction(conn):
+        row = conn.execute("SELECT text, content_hash FROM chapter WHERE id = ?", (chapter_id,)).fetchone()
+        if row is None or row["content_hash"] != content_hash:
+            return None
+        paragraphs = chapter_paragraphs(row["text"])
+        conn.execute("DELETE FROM evidence WHERE chapter_id = ?", (chapter_id,))
+        figures, relations, dropped = set(), set(), extraction.skipped
+        for f in extraction.figures:
+            paragraph = locate(f.quote, paragraphs)
+            if paragraph is None or not _usable(f.name):
+                dropped += 1
+                continue
+            figure_id = _figure(conn, f.name, f.aliases, f.description)
+            _evidence(conn, chapter_id, paragraph, f.quote, f.description, figure_id=figure_id, call_id=f.call_id)
+            figures.add(figure_id)
+        for r in extraction.relations:
+            paragraph = locate(r.quote, paragraphs)
+            if paragraph is None or not (_usable(r.source) and _usable(r.target)):
+                dropped += 1
+                continue
+            source, target = _figure(conn, r.source, []), _figure(conn, r.target, [])
+            if source == target:
+                dropped += 1
+                continue
+            relation_id = _relation(conn, source, target, r.kind)
+            _evidence(conn, chapter_id, paragraph, r.quote, r.kind, relation_id=relation_id, call_id=r.call_id)
+            relations.add(relation_id)
+        cleanup(conn)
+        counts = {"figures": len(figures), "relations": len(relations), "dropped": dropped}
+        conn.execute(
+            "INSERT INTO bible_reading (chapter_id, content_hash, prompt_version, status, error, figures, relations, "
+            "dropped, duration_ms) VALUES (?, ?, ?, 'ok', NULL, ?, ?, ?, ?) ON CONFLICT (chapter_id) DO UPDATE SET "
+            "content_hash = excluded.content_hash, prompt_version = excluded.prompt_version, status = 'ok', "
+            "error = NULL, figures = excluded.figures, relations = excluded.relations, dropped = excluded.dropped, "
+            "duration_ms = excluded.duration_ms, read_at = excluded.read_at",
+            (chapter_id, content_hash, PROMPT_VERSION, counts["figures"], counts["relations"], dropped,
+             extraction.duration_ms))
+        return counts
+
+
+# --- Entscheidungen des Autors ----------------------------------------------------------------
+
+def set_status(conn: sqlite3.Connection, table: str, item_id: int, status: str) -> None:
+    if table not in ("figure", "relation") or status not in STATUSES:
+        raise ValueError(f"unbekannt: {table}/{status}")
+    with _transaction(conn):
+        cur = conn.execute(f"UPDATE {table} SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') "
+                           "WHERE id = ?", (status, item_id))
+        if not cur.rowcount:
+            raise NotFound(f"{table} {item_id}")
+
+
+def rename_figure(conn: sqlite3.Connection, figure_id: int, name: str) -> None:
+    """Hauptnamen ändern; der neue Name wird auch Alias. Gehört er schon einer anderen Figur: NameTaken."""
+    name = name.strip()
+    if not _usable(name):
+        raise ValueError("Kein brauchbarer Name")
+    with _transaction(conn):
+        if not conn.execute("SELECT 1 FROM figure WHERE id = ?", (figure_id,)).fetchone():
+            raise NotFound(f"figure {figure_id}")
+        other = conn.execute("SELECT f.id, f.name FROM figure_alias a JOIN figure f ON f.id = a.figure_id "
+                             "WHERE a.alias_key = ? AND f.id <> ?", (name_key(name), figure_id)).fetchone()
+        if other:
+            raise NameTaken(other["id"], other["name"])
+        conn.execute("UPDATE figure SET name = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?",
+                     (name, figure_id))
+        _add_aliases(conn, figure_id, [name])
+
+
+def merge_figures(conn: sqlite3.Connection, source_id: int, target_id: int) -> None:
+    """source in target aufgehen lassen: Namen, Belege und Beziehungen wandern mit, source verschwindet.
+    Gibt es eine Beziehung danach doppelt, werden ihre Belege zusammengelegt; bestätigt schlägt vorgeschlagen."""
+    if source_id == target_id:
+        raise ValueError("Eine Figur kann nicht mit sich selbst zusammengeführt werden")
+    with _transaction(conn):
+        rows = {r["id"]: r for r in conn.execute("SELECT * FROM figure WHERE id IN (?, ?)", (source_id, target_id))}
+        if len(rows) < 2:
+            raise NotFound("Figur nicht gefunden")
+        conn.execute("UPDATE figure_alias SET figure_id = ? WHERE figure_id = ?", (target_id, source_id))
+        conn.execute("UPDATE evidence SET figure_id = ? WHERE figure_id = ?", (target_id, source_id))
+        if not rows[target_id]["description"] and rows[source_id]["description"]:
+            conn.execute("UPDATE figure SET description = ? WHERE id = ?", (rows[source_id]["description"], target_id))
+        for rel in conn.execute("SELECT * FROM relation WHERE from_id = ? OR to_id = ?",
+                                (source_id, source_id)).fetchall():
+            new_from = target_id if rel["from_id"] == source_id else rel["from_id"]
+            new_to = target_id if rel["to_id"] == source_id else rel["to_id"]
+            if new_from == new_to:
+                conn.execute("DELETE FROM relation WHERE id = ?", (rel["id"],))
+                continue
+            twin = conn.execute("SELECT id, status FROM relation WHERE from_id = ? AND to_id = ? AND kind_key = ?",
+                                (new_from, new_to, rel["kind_key"])).fetchone()
+            if twin is None:
+                conn.execute("UPDATE relation SET from_id = ?, to_id = ? WHERE id = ?", (new_from, new_to, rel["id"]))
+                continue
+            conn.execute("UPDATE evidence SET relation_id = ? WHERE relation_id = ?", (twin["id"], rel["id"]))
+            if twin["status"] == "proposed" and rel["status"] != "proposed":
+                conn.execute("UPDATE relation SET status = ? WHERE id = ?", (rel["status"], twin["id"]))
+            conn.execute("DELETE FROM relation WHERE id = ?", (rel["id"],))
+        conn.execute("DELETE FROM figure WHERE id = ?", (source_id,))
+        conn.execute("UPDATE figure SET updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?", (target_id,))
+
+
+# --- Abfragen für die Oberfläche --------------------------------------------------------------
+
+def figure_list(conn: sqlite3.Connection, status: str = "open") -> list[dict[str, Any]]:
+    """status: open (vorgeschlagen und bestätigt), all oder ein einzelner Status. Häufige Figuren zuerst."""
+    where, args = {"open": ("f.status <> 'rejected'", ()), "all": ("1", ())}.get(status, ("f.status = ?", (status,)))
+    rows = conn.execute(
+        "SELECT f.id, f.name, f.status, f.description, "
+        "(SELECT count(*) FROM evidence e WHERE e.figure_id = f.id) AS evidence, "
+        "(SELECT count(DISTINCT e.chapter_id) FROM evidence e WHERE e.figure_id = f.id) AS chapters, "
+        "(SELECT min(c.ordinal) FROM evidence e JOIN chapter c ON c.id = e.chapter_id WHERE e.figure_id = f.id) "
+        "AS first_chapter, "
+        "(SELECT count(*) FROM relation r WHERE (r.from_id = f.id OR r.to_id = f.id) AND r.status <> 'rejected') "
+        f"AS relations FROM figure f WHERE {where} ORDER BY chapters DESC, evidence DESC, f.name", args).fetchall()
+    aliases = _aliases(conn)
+    return [{**dict(r), "aliases": aliases.get(r["id"], [])} for r in rows]
+
+
+def _aliases(conn: sqlite3.Connection, figure_id: int | None = None) -> dict[int, list[str]]:
+    out: dict[int, list[str]] = {}
+    rows = conn.execute("SELECT a.figure_id, a.alias, a.alias_key, f.name FROM figure_alias a "
+                        "JOIN figure f ON f.id = a.figure_id WHERE ? IS NULL OR a.figure_id = ? ORDER BY a.id",
+                        (figure_id, figure_id))
+    for r in rows:
+        if r["alias_key"] != name_key(r["name"]):
+            out.setdefault(r["figure_id"], []).append(r["alias"])
+    return out
+
+
+def _evidence_rows(conn: sqlite3.Connection, column: str, item_id: int) -> list[dict[str, Any]]:
+    return [dict(r) for r in conn.execute(
+        "SELECT e.id, e.chapter_id, c.ordinal AS chapter_ordinal, c.title AS chapter_title, e.paragraph, e.quote, "
+        f"e.note FROM evidence e JOIN chapter c ON c.id = e.chapter_id WHERE e.{column} = ? "
+        "ORDER BY c.ordinal, e.paragraph", (item_id,))]
+
+
+def figure_detail(conn: sqlite3.Connection, figure_id: int) -> dict[str, Any]:
+    row = conn.execute("SELECT id, name, status, description FROM figure WHERE id = ?", (figure_id,)).fetchone()
+    if row is None:
+        raise NotFound(f"figure {figure_id}")
+    relations = []
+    for r in conn.execute(
+            "SELECT r.id, r.kind, r.status, r.from_id, r.to_id, o.id AS other_id, o.name AS other_name, "
+            "o.status AS other_status FROM relation r "
+            "JOIN figure o ON o.id = CASE WHEN r.from_id = ? THEN r.to_id ELSE r.from_id END "
+            "WHERE r.from_id = ? OR r.to_id = ? ORDER BY o.name, r.kind", (figure_id, figure_id, figure_id)):
+        relations.append({
+            "id": r["id"], "kind": r["kind"], "status": r["status"],
+            "direction": "out" if r["from_id"] == figure_id else "in",
+            "other": {"id": r["other_id"], "name": r["other_name"], "status": r["other_status"]},
+            "evidence": _evidence_rows(conn, "relation_id", r["id"]),
+        })
+    return {**dict(row), "aliases": _aliases(conn, figure_id).get(figure_id, []),
+            "evidence": _evidence_rows(conn, "figure_id", figure_id), "relations": relations}

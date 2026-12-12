@@ -80,6 +80,7 @@ Die Tests laufen ohne Netz und ohne strata. Sie nutzen nur erfundene Texte.
 | `app/importer/` | Textexport lesen (`parse.py`), in Stücke zerlegen (`chunking.py`, Idee aus chroma-knowha), mit der Datenbank abgleichen (`sync.py`, auch als Probelauf), Kommandozeile (`__main__.py`); Hochladen über `POST /api/import` in `app/main.py` |
 | `app/search/text.py` | Wörter und deutscher Stamm (Snowball) für den Volltextindex |
 | `app/search/passages.py` | Passagensuche: Trefferliste je Absatz mit Fundstelle und Hervorhebung |
+| `app/bible/` | Story-Bibel: Figuren und Beziehungen vom Modell vorschlagen lassen (`extract.py`, Prompt und Schema), Zitate prüfen und Namen abgleichen (`quotes.py`, aus duke-knowha), speichern, bestätigen, zusammenführen (`store.py`), Lesedurchgang im Hintergrund (`job.py`) |
 | `web/` | Oberfläche: HTML, CSS, JS ohne Build-Schritt (`index.html`, `app.js`, `style.css`, `background.jpg` aus chroma-knowha) |
 | `.claude/agents/ui-ux-designer.md` | Agent für Gestaltung und Bedienung der Oberfläche (prüft und ändert nur `web/`) |
 | `Dockerfile`, `deploy/k3s/` | Image und k3s-Manifeste (Kustomize, Overlays DEV/PROD, aus chroma-knowha übernommen); Anleitung: [docs/deployment.md](docs/deployment.md) |
@@ -97,9 +98,11 @@ Die Tests laufen ohne Netz und ohne strata. Sie nutzen nur erfundene Texte.
 - Import im Browser: Datei wählen, Vorschau prüfen, übernehmen (`POST /api/import`, mit `dry_run=true` als Probelauf). Leere Dateien, Dateien über 20 MB und Exporte ohne erkanntes Kapitel werden abgelehnt. Auf der Kommandozeile entspricht `--probe` der Vorschau.
 - Passagensuche ohne Sprachmodell (KH-103), auf der Startseite und unter `GET /api/search`: Treffer je Absatz mit Kapitel, Szene und Absatznummer, Suchwörter hervorgehoben. Modus „Wörter“ (alle Wörter im selben Absatz, jede Wortform, `*` für Wortanfang) oder „genauer Wortlaut“ (Typografie egal). Sortierung nach Relevanz oder Reihenfolge im Buch. Die Suche steht in der Adresse und lässt sich als Lesezeichen merken.
 - Oberfläche: ruhige Startseite über dem Hintergrundbild aus chroma-knowha, Suche als Hauptsache, Treffer lesefreundlich gesetzt. Hinweis auf den Import, solange nichts importiert ist. Kapitelübersicht und technischer Zustand eingeklappt.
+- Story-Bibel, Teil 1 (KH-008): Ansicht „Figuren“. Auf Knopfdruck liest das lokale Modell neue und geänderte Kapitel (oder ein einzelnes, oder alle) im Hintergrund und schlägt Figuren mit Aliasen und Beziehungen vor, jede Angabe mit Zitat. Angaben, deren Zitat nicht wörtlich im Kapitel steht, werden verworfen. Gleiche Namen führen kapitelübergreifend zur selben Figur. Der Autor bestätigt, verwirft, benennt um und führt Figuren zusammen; diese Entscheidungen bleiben beim erneuten Lesen erhalten. Jeder Modellaufruf steht mit Rohantwort in `llm_call`. API unter `/api/bible`, `/api/figures`, `/api/relations`.
 - Deployment in k3s mit `deploy/deploy.sh` läuft (vom Autor auf PROD ausgerollt). Adresse und Modell kommen aus der `.env` auf dem Server.
-- Import und Suche sind automatisch nur mit dem erfundenen Beispielroman getestet. Die Oberfläche (auch das Hochladen) ist noch nicht im Browser geprüft, nur die API dahinter.
+- Import, Suche und Story-Bibel sind automatisch nur mit dem erfundenen Beispielroman getestet, die Story-Bibel mit einem nachgestellten Modell. Die Ansicht „Figuren“ ist per Skript in Edge (headless) durchgespielt, das Hochladen nur über die API. Mit dem echten Modell gab es einen einzelnen Messaufruf an einem erfundenen Kapitel (docs/bewertung.md, Abschnitt 4), noch keinen Lauf über das Manuskript.
 
 **Fehlt noch**
-- Suche nach Bedeutung (Embeddings auf der CPU, KH-005), Antworten mit Fundstelle (KH-006), Testfragen-Katalog (KH-002), Story-Bibel, Überarbeiten, Schreiben.
+- Story-Bibel, weitere Teile: Orte, Ereignisse, Widerspruchswarnungen, Graphansicht der Beziehungen.
+- Suche nach Bedeutung (Embeddings auf der CPU, KH-005), Antworten mit Fundstelle (KH-006), Testfragen-Katalog (KH-002), Überarbeiten, Schreiben.
 - Die Oberfläche ist nicht automatisch getestet und noch nicht im Browser geprüft, nur die API dahinter.

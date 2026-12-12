@@ -105,6 +105,10 @@ def import_text(
             if row["id"] not in used:
                 conn.execute("DELETE FROM chapter WHERE id = ?", (row["id"],))
                 summary.removed.append(row["title"])
+        if summary.removed:
+            # Belege der entfernten Kapitel sind mitgelöscht; Vorschläge der Story-Bibel ohne Beleg fallen weg
+            from app.bible.store import cleanup
+            cleanup(conn)
 
         for ordinal, chapter, row, state in plan:
             if state == "unchanged":
