@@ -31,7 +31,7 @@ Das Skript [deploy/deploy.sh](../deploy/deploy.sh) erledigt die Schritte 2, 3, 5
 
 1. `git pull --ff-only` (mit `--no-pull` überspringen)
 2. Datenverzeichnis anlegen und UID 10001 zuweisen, falls nötig
-3. Namespace anlegen. Secret mit `LLM_API_KEY` aus der `.env` setzen. Der Key wird nie ausgegeben und nicht als Argument übergeben. Ohne Key in `.env` bleibt ein vorhandenes Secret unverändert.
+3. Namespace anlegen. Secret mit `LLM_API_KEY` aus der `.env` setzen. Der Key wird nie ausgegeben und nicht als Argument übergeben. Ein leerer Wert (`LLM_API_KEY=`) ist erlaubt, wenn strata ohne Key läuft. Fehlt die Zeile ganz, bleibt ein vorhandenes Secret unverändert.
 4. Image bauen (mit Commit als Label) und in die Registry schieben
 5. `kubectl apply -k`, Pod neu starten, bis zu 3 Minuten auf Bereitschaft warten
 

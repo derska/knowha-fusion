@@ -82,21 +82,23 @@ sudo chmod 750 "$DATA_PATH"
 step "3/5 Namespace und Secret"
 $KUBECTL create namespace "$NAMESPACE" --dry-run=client -o yaml | $KUBECTL apply -f -
 
+# Steht LLM_API_KEY in .env, gilt der Wert, auch leer (strata ohne Key). Fehlt die Zeile, bleibt ein vorhandenes
+# Secret unverändert; gibt es keins, wird eins mit leerem Key angelegt.
 KEY=""
-if [[ -f .env ]]; then
-  # Letzte Zeile LLM_API_KEY=… aus .env, ohne Anführungszeichen; der Wert wird nie ausgegeben
+HAS_KEY_LINE=0
+if [[ -f .env ]] && grep -qE '^[[:space:]]*LLM_API_KEY=' .env; then
+  HAS_KEY_LINE=1
+  # Letzte Zeile LLM_API_KEY=… ohne Anführungszeichen; der Wert wird nie ausgegeben
   KEY="$(grep -E '^[[:space:]]*LLM_API_KEY=' .env | tail -n1 | tr -d '\r' | sed -E 's/^[^=]*=//; s/^["'\'']//; s/["'\'']$//')"
 fi
-if [[ -n "$KEY" ]]; then
+if (( HAS_KEY_LINE )) || ! $KUBECTL -n "$NAMESPACE" get secret "$SECRET" >/dev/null 2>&1; then
   # Über stdin, damit der Key nicht in der Prozessliste steht
   printf 'LLM_API_KEY=%s\n' "$KEY" \
     | $KUBECTL -n "$NAMESPACE" create secret generic "$SECRET" --from-env-file=/dev/stdin --dry-run=client -o yaml \
     | $KUBECTL apply -f -
-  echo "Secret $SECRET aus .env gesetzt"
-elif $KUBECTL -n "$NAMESPACE" get secret "$SECRET" >/dev/null 2>&1; then
-  echo "kein LLM_API_KEY in .env, vorhandenes Secret $SECRET bleibt"
+  if [[ -n "$KEY" ]]; then echo "Secret $SECRET mit Key aus .env gesetzt"; else echo "Secret $SECRET ohne Key gesetzt (strata ohne Key)"; fi
 else
-  fail "Secret $SECRET fehlt und .env enthält keinen LLM_API_KEY (Vorlage: .env.example)"
+  echo "keine Zeile LLM_API_KEY in .env, vorhandenes Secret $SECRET bleibt"
 fi
 unset KEY
 
