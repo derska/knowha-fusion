@@ -46,10 +46,11 @@ async function loadChapters() {
   const count = $("chapters-count");
   try {
     const rows = await getJson("api/chapters");
+    $("not-imported").hidden = rows.length > 0;
     if (!rows.length) {
       emptyRow(body, "Noch kein Kapitel importiert.");
       count.textContent = "· noch leer";
-      $("not-imported").hidden = false;
+      $("import-panel").open = true;
       return 0;
     }
     count.textContent = `· ${de(rows.length)} Kapitel`;
@@ -73,7 +74,7 @@ async function loadChapters() {
   }
 }
 
-const chaptersReady = loadChapters();
+let chaptersReady = loadChapters();
 
 // --- Passagensuche ---------------------------------------------------------------------------
 
@@ -209,6 +210,121 @@ async function loadImport() {
   }
 }
 
+// --- Manuskript einlesen (Hochladen mit Vorschau) ----------------------------------------------
+
+const MAX_UPLOAD_MB = 20;  // wie MAX_UPLOAD_BYTES in app/main.py
+
+async function postExport(file, dryRun) {
+  const params = new URLSearchParams({ filename: file.name, dry_run: dryRun ? "true" : "false" });
+  const r = await fetch(`api/import?${params}`, {
+    method: "POST", body: file, headers: { "Content-Type": "text/plain" },
+  });
+  if (!r.ok) {
+    let detail = `HTTP ${r.status}`;
+    try { detail = (await r.json()).detail || detail; } catch (e) { /* kein JSON */ }
+    throw new Error(detail);
+  }
+  return r.json();
+}
+
+function countsText(s) {
+  return [
+    [s.new.length, "neu"], [s.changed.length, "geändert"],
+    [s.unchanged.length, "unverändert"], [s.removed.length, "entfernt"],
+  ];
+}
+
+function fillList(el, items) {
+  el.replaceChildren(...items.map((t) => {
+    const li = document.createElement("li");
+    li.textContent = t;
+    return li;
+  }));
+  el.hidden = items.length === 0;
+}
+
+function setupImport() {
+  const input = $("import-file");
+  const status = $("import-status");
+  const preview = $("import-preview");
+  const apply = $("import-apply");
+  const cancel = $("import-cancel");
+  let file = null;
+
+  const reset = () => {
+    file = null;
+    input.value = "";
+    preview.hidden = true;
+  };
+
+  const busy = (on) => {
+    input.disabled = apply.disabled = cancel.disabled = on;
+  };
+
+  input.addEventListener("change", async () => {
+    preview.hidden = true;
+    file = input.files[0] || null;
+    if (!file) return;
+    status.className = "summary";
+    if (file.size > MAX_UPLOAD_MB * 2 ** 20) {
+      warn(status, `Die Datei ist größer als ${MAX_UPLOAD_MB} MB.`);
+      reset();
+      return;
+    }
+    status.textContent = `${file.name} wird geprüft …`;
+    busy(true);
+    try {
+      const s = await postExport(file, true);
+      const changes = s.new.length + s.changed.length + s.removed.length;
+      status.textContent = `${file.name}: ${de(s.titles.length)} Kapitel erkannt.` +
+        (changes ? " So würde sich der Stand ändern:" : " Keine Änderungen, der Export entspricht dem gespeicherten Stand.");
+      fillList($("import-counts"), countsText(s).filter(([n]) => n).map(([n, what]) => `${de(n)} ${what}`));
+      const removed = $("import-removed");
+      removed.hidden = s.removed.length === 0;
+      removed.textContent = s.removed.length
+        ? `Achtung: ${de(s.removed.length)} gespeicherte Kapitel kommen in diesem Export nicht vor und würden entfernt: ` +
+          s.removed.join(", ")
+        : "";
+      fillList($("import-warnings"), s.warnings);
+      fillList($("import-titles"), s.titles);
+      apply.hidden = changes === 0;
+      cancel.textContent = changes ? "Abbrechen" : "Schließen";
+      preview.hidden = false;
+    } catch (e) {
+      warn(status, `Prüfen fehlgeschlagen: ${e.message}`);
+      reset();
+    } finally {
+      busy(false);
+    }
+  });
+
+  apply.addEventListener("click", async () => {
+    if (!file) return;
+    status.className = "summary";
+    status.textContent = `${file.name} wird übernommen …`;
+    busy(true);
+    try {
+      const s = await postExport(file, false);
+      const parts = countsText(s).filter(([n]) => n).map(([n, what]) => `${de(n)} ${what}`);
+      status.textContent = `Übernommen: ${parts.join(", ")}.`;
+      reset();
+      chaptersReady = loadChapters();
+      loadStatus();
+      loadImport();
+    } catch (e) {
+      warn(status, `Übernehmen fehlgeschlagen: ${e.message}. Der bisherige Stand ist unverändert.`);
+    } finally {
+      busy(false);
+    }
+  });
+
+  cancel.addEventListener("click", () => {
+    status.textContent = "";
+    reset();
+  });
+}
+
 setupSearch();
+setupImport();
 loadStatus();
 loadImport();

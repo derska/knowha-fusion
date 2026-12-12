@@ -23,14 +23,16 @@ Danach `http://127.0.0.1:8000/` öffnen. Die Startseite zeigt, ob Datenbank und 
 ## Manuskript importieren
 
 1. In Papyrus den Roman als Text exportieren. Die Originaldatei bleibt unberührt, gelesen wird nur der Export.
-2. Den Export außerhalb des Repos ablegen, z. B. unter `data/`.
-3. Importieren:
+2. Auf der Startseite „Manuskript einlesen“ öffnen und die Datei wählen (höchstens 20 MB). Die Anwendung zeigt zuerst eine Vorschau: wie viele Kapitel neu, geändert, unverändert oder entfernt würden, dazu Warnungen und die erkannten Titel. Erst „Übernehmen“ ändert die Datenbank.
+
+Bitte Anzahl, Reihenfolge und Titel mit Papyrus abgleichen. Ein erneuter Import verarbeitet nur geänderte Kapitel. Die hochgeladene Datei wird nicht gespeichert, nur ihr Inhalt in der Datenbank.
+
+Alternativ per Befehl, mit dem Export außerhalb des Repos (z. B. unter `data/`):
 
 ```bash
+uv run python -m app.importer data/export.txt --probe   # nur Vorschau
 uv run python -m app.importer data/export.txt
 ```
-
-Der Import zeigt die erkannten Kapitel. Bitte Anzahl, Reihenfolge und Titel mit Papyrus abgleichen (auch auf der Startseite). Ein erneuter Import verarbeitet nur geänderte Kapitel.
 
 Erwartetes Format des Exports:
 
@@ -73,7 +75,7 @@ Die Tests laufen ohne Netz und ohne strata. Sie nutzen nur erfundene Texte.
 | `app/config.py` | Einstellungen aus `.env` |
 | `app/db.py`, `app/migrations/` | SQLite-Verbindung, nummerierte Schema-Migrationen (`PRAGMA user_version`) |
 | `app/llm/client.py` | Aufruf von strata (übernommen aus duke-knowha, angepasst) |
-| `app/importer/` | Textexport lesen (`parse.py`), in Stücke zerlegen (`chunking.py`, Idee aus chroma-knowha), mit der Datenbank abgleichen (`sync.py`), Kommandozeile (`__main__.py`) |
+| `app/importer/` | Textexport lesen (`parse.py`), in Stücke zerlegen (`chunking.py`, Idee aus chroma-knowha), mit der Datenbank abgleichen (`sync.py`, auch als Probelauf), Kommandozeile (`__main__.py`); Hochladen über `POST /api/import` in `app/main.py` |
 | `app/search/text.py` | Wörter und deutscher Stamm (Snowball) für den Volltextindex |
 | `app/search/passages.py` | Passagensuche: Trefferliste je Absatz mit Fundstelle und Hervorhebung |
 | `web/` | Oberfläche: HTML, CSS, JS ohne Build-Schritt (`index.html`, `app.js`, `style.css`, `background.jpg` aus chroma-knowha) |
@@ -90,10 +92,11 @@ Die Tests laufen ohne Netz und ohne strata. Sie nutzen nur erfundene Texte.
 - LLM-Client für strata: Antwort und Denkphase getrennt, JSON-Schema, Wiederholung bei HTTP 429, Key nie in Fehlermeldungen.
 - Startseite und `GET /api/health` zeigen den Zustand von Datenbank und strata (geprüft gegen den echten strata-Host, ohne Modellaufruf).
 - Import des Textexports: Kapitel, Szenen und Absätze nach dem festgelegten Format, Fingerabdruck je Kapitel (neu, geändert, unverändert, entfernt, verschoben), Story- und Fakten-Stücke mit Absatznummern, deutscher Volltextindex. Kapitelliste auf der Startseite und unter `GET /api/chapters`.
+- Import im Browser: Datei wählen, Vorschau prüfen, übernehmen (`POST /api/import`, mit `dry_run=true` als Probelauf). Leere Dateien, Dateien über 20 MB und Exporte ohne erkanntes Kapitel werden abgelehnt. Auf der Kommandozeile entspricht `--probe` der Vorschau.
 - Passagensuche ohne Sprachmodell (KH-103), auf der Startseite und unter `GET /api/search`: Treffer je Absatz mit Kapitel, Szene und Absatznummer, Suchwörter hervorgehoben. Modus „Wörter“ (alle Wörter im selben Absatz, jede Wortform, `*` für Wortanfang) oder „genauer Wortlaut“ (Typografie egal). Sortierung nach Relevanz oder Reihenfolge im Buch. Die Suche steht in der Adresse und lässt sich als Lesezeichen merken.
-- Oberfläche: ruhige Startseite über dem Hintergrundbild aus chroma-knowha, Suche als Hauptsache, Treffer lesefreundlich gesetzt. Hinweis mit Import-Befehlen, solange nichts importiert ist. Kapitelübersicht und technischer Zustand eingeklappt.
+- Oberfläche: ruhige Startseite über dem Hintergrundbild aus chroma-knowha, Suche als Hauptsache, Treffer lesefreundlich gesetzt. Hinweis auf den Import, solange nichts importiert ist. Kapitelübersicht und technischer Zustand eingeklappt.
 - Deployment in k3s mit `deploy/deploy.sh` läuft (vom Autor auf PROD ausgerollt). Adresse und Modell kommen aus der `.env` auf dem Server.
-- Import und Suche sind automatisch nur mit dem erfundenen Beispielroman getestet.
+- Import und Suche sind automatisch nur mit dem erfundenen Beispielroman getestet. Die Oberfläche (auch das Hochladen) ist noch nicht im Browser geprüft, nur die API dahinter.
 
 **Fehlt noch**
 - Suche nach Bedeutung (Embeddings auf der CPU, KH-005), Antworten mit Fundstelle (KH-006), Testfragen-Katalog (KH-002), Story-Bibel, Überarbeiten, Schreiben.

@@ -8,15 +8,22 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
+from dataclasses import asdict
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 
 from app import db
 from app.config import REPO_ROOT, Settings, get_settings
+from app.importer.sync import NoChaptersError, import_bytes
 from app.llm.client import server_health
 from app.search.passages import MAX_LIMIT, QueryError, search_passages
+
+# Obergrenze für hochgeladene Exporte. Das Manuskript hat rund 0,8 MB; das Vielfache lässt Raum zum Wachsen.
+MAX_UPLOAD_BYTES = 20 * 2**20
 
 WEB_DIR = REPO_ROOT / "web"
 
@@ -72,6 +79,32 @@ def search(
         return search_passages(conn, q, mode=mode, sort=sort, limit=limit)
     except QueryError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@router.post("/import")
+async def upload_import(
+    request: Request, conn: Conn, filename: Annotated[str, Query(max_length=255)] = "export.txt",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Textexport hochladen und importieren. Die Datei kommt roh als Request-Body (keine Formularkodierung, daher
+    kein zusätzliches Paket). Mit dry_run=true nur zeigen, was sich ändern würde. Die Datei selbst wird nicht
+    gespeichert, nur ihr Inhalt landet wie beim Import per Kommandozeile in der Datenbank."""
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"Datei größer als {MAX_UPLOAD_BYTES // 2**20} MB")
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail=f"Datei größer als {MAX_UPLOAD_BYTES // 2**20} MB")
+    if not raw.strip():
+        raise HTTPException(status_code=422, detail="Die Datei ist leer")
+    name = Path(filename).name or "export.txt"
+    try:
+        summary = await run_in_threadpool(import_bytes, conn, bytes(raw), file_name=name, dry_run=dry_run)
+    except NoChaptersError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return asdict(summary)
 
 
 @router.get("/imports/latest")

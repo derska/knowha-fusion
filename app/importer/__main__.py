@@ -9,12 +9,13 @@ from pathlib import Path
 
 from app import db
 from app.config import get_settings
-from app.importer.sync import format_summary, import_file
+from app.importer.sync import NoChaptersError, format_summary, import_file
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.importer", description="Textexport aus Papyrus importieren")
     parser.add_argument("datei", type=Path, help="Textexport (.txt)")
+    parser.add_argument("--probe", action="store_true", help="nur zeigen, was sich ändern würde")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):  # Windows-Konsole und Pipes: Umlaute sonst verstümmelt
         sys.stdout.reconfigure(encoding="utf-8")
@@ -27,7 +28,10 @@ def main(argv: list[str] | None = None) -> int:
     conn = db.connect(settings.db_path)
     try:
         db.migrate(conn)
-        summary = import_file(conn, args.datei)
+        summary = import_file(conn, args.datei, dry_run=args.probe)
+    except NoChaptersError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     finally:
         conn.close()
     print(format_summary(summary))

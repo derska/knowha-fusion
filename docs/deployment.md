@@ -86,15 +86,20 @@ Danach `http://knowha-fusion.ska/` öffnen. Die Startseite zeigt Datenbank und S
 
 ## Manuskript importieren
 
-Den Textexport in das Datenverzeichnis auf dem Server legen und im Pod importieren. Die Datei bleibt dort und wird nicht ins Image oder ins Repo übernommen:
+Am einfachsten im Browser: auf der Startseite „Manuskript einlesen“ öffnen, den Textexport wählen, die Vorschau prüfen und „Übernehmen“ klicken. Die Datei selbst wird nicht gespeichert, nur ihr Inhalt in der Datenbank.
+
+Alternativ per Befehl: den Export in das Datenverzeichnis auf dem Server legen und im Pod importieren. Die Datei bleibt dort und wird nicht ins Image oder ins Repo übernommen:
 
 ```bash
 sudo cp export.txt /opt/apps/k3s/data/knowha-fusion/export.txt
 sudo chown 10001:10001 /opt/apps/k3s/data/knowha-fusion/export.txt
+sudo k3s kubectl -n knowha-fusion exec deploy/knowha-fusion -- python -m app.importer /data/export.txt --probe
 sudo k3s kubectl -n knowha-fusion exec deploy/knowha-fusion -- python -m app.importer /data/export.txt
 ```
 
 Der Import gibt die erkannten Kapitel aus. Bitte mit Papyrus abgleichen.
+
+Hinweis: Traefik, der Standard-Ingress von k3s, begrenzt die Größe einer Anfrage nicht. Sitzt ein anderer Proxy davor (z. B. nginx), muss er Uploads bis 20 MB erlauben, sonst meldet der Browser einen Fehler 413.
 
 ## Prüfen und Fehlersuche
 

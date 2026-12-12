@@ -52,8 +52,12 @@ class ParseResult:
 
 
 def read_export(path: Path) -> tuple[str, str]:
-    """Liest den Export; liefert (Text, Kodierung). UTF-8 (auch mit BOM), sonst Windows-1252."""
-    raw = path.read_bytes()
+    """Liest den Export; liefert (Text, Kodierung)."""
+    return decode_export(path.read_bytes())
+
+
+def decode_export(raw: bytes) -> tuple[str, str]:
+    """Bytes eines Exports als Text: UTF-8 (auch mit BOM), sonst Windows-1252."""
     try:
         return raw.decode("utf-8-sig"), "utf-8"
     except UnicodeDecodeError:

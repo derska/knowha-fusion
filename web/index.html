@@ -40,12 +40,8 @@
 
     <div id="not-imported" class="notice" hidden>
       <h2>Noch kein Manuskript importiert</h2>
-      <p>Die Suche findet erst etwas, wenn ein Papyrus-Export eingelesen ist.</p>
-      <p>Auf diesem Rechner, im Projektordner:</p>
-      <pre><code>uv run python -m app.importer &lt;export.txt&gt;</code></pre>
-      <p>Auf dem Server:</p>
-      <pre><code>sudo k3s kubectl -n knowha-fusion exec deploy/knowha-fusion -- python -m app.importer /data/export.txt</code></pre>
-      <p>Einzelheiten stehen in <code>docs/deployment.md</code>. Danach diese Seite neu laden.</p>
+      <p>Die Suche findet erst etwas, wenn ein Papyrus-Export eingelesen ist.
+        Wähle ihn unten unter <a href="#import-panel">„Manuskript einlesen“</a> aus.</p>
     </div>
 
     <div class="results-head">
@@ -58,6 +54,37 @@
     </div>
     <ol id="hits" class="hits"></ol>
   </section>
+
+  <details class="panel quiet" id="import-panel">
+    <summary>Manuskript einlesen</summary>
+    <p class="hint">Den Textexport aus Papyrus (.txt) wählen. Zuerst zeigt die Seite, was sich ändern würde;
+      erst „Übernehmen“ schreibt in die Datenbank. Die Papyrus-Datei selbst bleibt unberührt.</p>
+    <label class="file-pick">
+      <span class="visually-hidden">Textexport auswählen</span>
+      <input id="import-file" type="file" accept=".txt,text/plain">
+    </label>
+    <p id="import-status" class="summary" aria-live="polite"></p>
+    <div id="import-preview" class="preview" hidden>
+      <ul id="import-counts" class="counts"></ul>
+      <p id="import-removed" class="warn" hidden></p>
+      <ul id="import-warnings" class="warn-list" hidden></ul>
+      <details class="tips">
+        <summary>Erkannte Kapitel (zum Abgleich mit Papyrus)</summary>
+        <ol id="import-titles" class="titles"></ol>
+      </details>
+      <div class="actions">
+        <button id="import-apply" type="button" class="btn">Übernehmen</button>
+        <button id="import-cancel" type="button" class="btn secondary">Abbrechen</button>
+      </div>
+    </div>
+    <details class="tips">
+      <summary>Import per Befehl</summary>
+      <p>Auf diesem Rechner, im Projektordner (<code>--probe</code> zeigt nur, was sich ändern würde):</p>
+      <pre><code>uv run python -m app.importer &lt;export.txt&gt;</code></pre>
+      <p>Auf dem Server, nachdem der Export im Datenverzeichnis liegt (siehe <code>docs/deployment.md</code>):</p>
+      <pre><code>sudo k3s kubectl -n knowha-fusion exec deploy/knowha-fusion -- python -m app.importer /data/export.txt</code></pre>
+    </details>
+  </details>
 
   <details class="panel quiet" id="chapters-panel">
     <summary>Kapitelübersicht <span id="chapters-count" class="muted"></span></summary>
