@@ -44,7 +44,7 @@ def test_sample_novel_import(conn):
     assert count(conn, "chunk", "kind = 'story'") >= 5
     assert count(conn, "chunk", "kind = 'fact'") > count(conn, "chunk", "kind = 'story'")
     run_row = conn.execute("SELECT * FROM import_run").fetchone()
-    assert run_row["chapters_new"] == 3 and run_row["parser_version"] == "1"
+    assert run_row["chapters_new"] == 3 and run_row["parser_version"] == "2"
     assert "Erkannte Kapitel" in format_summary(s) and "  3  Sturmflut" in format_summary(s)
 
 
@@ -62,7 +62,7 @@ def test_changed_chapter_keeps_id_and_gets_new_chunks(conn):
     run(conn, BOOK)
     before = ids(conn)
     old_b_chunks = {r[0] for r in conn.execute("SELECT id FROM chunk WHERE chapter_id = ?", (before["B"],))}
-    s = run(conn, BOOK.replace("Text B.", "Text B, neu geschrieben.\n\nZweite Szene."))
+    s = run(conn, BOOK.replace("Text B.", "Text B, neu geschrieben.\n\n***\n\nZweite Szene."))
     assert s.changed == ["B"] and s.unchanged == ["A", "C"]
     assert ids(conn) == before
     new_b_chunks = {r[0] for r in conn.execute("SELECT id FROM chunk WHERE chapter_id = ?", (before["B"],))}

@@ -1,11 +1,13 @@
 """Textexport aus Papyrus in Kapitel, Szenen und Absätze zerlegen.
 
-Format (festgelegt vom Autor, docs/bewertung.md, „Offene Punkte“):
-- Kapitel: davor mindestens CHAPTER_MIN_BLANK Leerzeilen (im Export 5). Die erste Zeile ist der Titel.
-- Szene: 1 bis CHAPTER_MIN_BLANK - 1 Leerzeilen.
-- Absatz: ein Zeilenumbruch.
-Leerzeilen direkt nach der Titelzeile beginnen keine Szene. Zeilen nur aus Leerraum zählen als Leerzeilen.
-Der Text wird nur gelesen, nie verändert.
+Regeln (festgelegt vom Autor nach dem ersten Test mit dem echten Export):
+- Kapitelanfang: eine isolierte Zeile (davor eine Leerzeile, ein Szenentrenner oder der Textanfang,
+  danach eine Leerzeile) mit höchstens TITLE_MAX_WORDS Wörtern, ohne Satzendezeichen am Ende,
+  und die nächste Textzeile ist Fließtext. Diese Zeile ist der Titel.
+- Szenenwechsel: eine Zeile nur aus Trennzeichen * - _ = ~ # •, mindestens drei (Leerzeichen dazwischen erlaubt,
+  z. B. „***“ oder „* * *“).
+- Absatz: jede Textzeile. Leerzeilen trennen nur, sie beginnen weder Szene noch Kapitel.
+Text vor dem ersten Kapitel wird nicht übernommen (Warnung). Der Text wird nur gelesen, nie verändert.
 """
 
 from __future__ import annotations
@@ -15,11 +17,30 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-PARSER_VERSION = "1"
-CHAPTER_MIN_BLANK = 3
-# Titel, die so aussehen, deuten auf eine fehlende Kapitelgrenze hin (Warnung, kein Fehler)
-TITLE_MAX_CHARS = 100
-_SENTENCE_END = (".", "!", "?", "…", ":", ";", ",", "“", "\"", "»")
+PARSER_VERSION = "2"
+TITLE_MAX_WORDS = 8
+# Satzende, auch schließende Anführungszeichen (Dialogzeilen sind keine Titel)
+_SENTENCE_END = (".", "!", "?", "…", ":", ";", ",", "\"", "“", "”", "»", "«", "‘", "’", "'", "›", "‹")
+_SEPARATOR = re.compile(r"^(?:[*\-_=~#•]\s*){3,}$")
+_WORD = re.compile(r"\w")
+
+
+def is_separator(line: str) -> bool:
+    return bool(_SEPARATOR.match(line))
+
+
+def _words(line: str) -> int:
+    return sum(1 for token in line.split() if _WORD.search(token))
+
+
+def _title_like(line: str) -> bool:
+    """Kurz und ohne Satzende: so sieht ein Titel aus (die Lage im Text prüft parse_text)."""
+    return _words(line) <= TITLE_MAX_WORDS and not line.endswith(_SENTENCE_END) and _words(line) > 0
+
+
+def _prose(line: str) -> bool:
+    """Fließtext: länger als ein Titel oder mit Satzende."""
+    return not is_separator(line) and (_words(line) > TITLE_MAX_WORDS or line.endswith(_SENTENCE_END))
 
 
 @dataclass
@@ -65,30 +86,47 @@ def decode_export(raw: bytes) -> tuple[str, str]:
 
 
 def parse_text(text: str) -> ParseResult:
-    lines = [ln.rstrip() for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    lines = [ln.strip() for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    n = len(lines)
+
+    def next_text(i: int) -> str | None:
+        """Nächste Textzeile nach Zeile i (Leerzeilen und Szenentrenner zählen nicht)."""
+        return next((lines[j] for j in range(i + 1, n) if lines[j] and not is_separator(lines[j])), None)
+
     chapters: list[ParsedChapter] = []
     current: ParsedChapter | None = None
-    blank = 0
-    for line in lines:
-        if not line.strip():
-            blank += 1
+    new_scene = False
+    preamble: list[str] = []
+    warnings: list[str] = []
+    for i, line in enumerate(lines):
+        if not line:
             continue
-        line = line.strip()
-        if current is None or blank >= CHAPTER_MIN_BLANK:
-            current = ParsedChapter(title=line, scenes=[])
-            chapters.append(current)
-        elif not current.scenes or blank > 0:
-            # erster Absatz nach dem Titel (Leerzeilen dort zählen nicht) oder neue Szene
+        if is_separator(line):
+            new_scene = True
+            continue
+        isolated = (i == 0 or not lines[i - 1] or is_separator(lines[i - 1])) and i + 1 < n and not lines[i + 1]
+        if isolated and _title_like(line):
+            following = next_text(i)
+            if following is not None and _prose(following):
+                current = ParsedChapter(title=line, scenes=[])
+                chapters.append(current)
+                new_scene = False
+                continue
+            if current is not None:
+                warnings.append(f"Kapitel {len(chapters)}, Absatz {len(current.paragraphs) + 1}: "
+                                f"„{line}“ sieht aus wie ein Titel, danach folgt aber kein Fließtext. "
+                                "Fehlt hier eine Kapitelgrenze?")
+        if current is None:
+            preamble.append(line)
+        elif not current.scenes or new_scene:
             current.scenes.append([line])
+            new_scene = False
         else:
             current.scenes[-1].append(line)
-        blank = 0
 
-    warnings = []
-    for n, ch in enumerate(chapters, start=1):
-        if len(ch.title) > TITLE_MAX_CHARS or ch.title.endswith(_SENTENCE_END):
-            warnings.append(f"Kapitel {n}: Titel sieht aus wie ein Satz, fehlt davor eine Kapitelgrenze? "
-                            f"({len(ch.title)} Zeichen)")
-        if not ch.scenes:
-            warnings.append(f"Kapitel {n}: kein Text nach dem Titel")
+    if preamble and chapters:
+        warnings.insert(0, f"Vor dem ersten Kapitel stehen {len(preamble)} Zeilen, sie werden nicht übernommen "
+                           f"(erste: „{preamble[0][:60]}“).")
+    elif preamble:
+        warnings.insert(0, f"Kein Kapitelanfang erkannt, {len(preamble)} Zeilen ohne Kapitel.")
     return ParseResult(chapters, warnings)

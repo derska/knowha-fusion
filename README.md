@@ -34,13 +34,15 @@ uv run python -m app.importer data/export.txt --probe   # nur Vorschau
 uv run python -m app.importer data/export.txt
 ```
 
-Erwartetes Format des Exports:
+Erkennung im Export:
 
-| Trennung | im Export |
+| Trennung | Regel |
 |---|---|
-| Kapitel | mindestens 3 Leerzeilen davor (Papyrus: 5), erste Zeile = Titel |
-| Szene | 1–2 Leerzeilen |
-| Absatz | Zeilenumbruch |
+| Kapitel | isolierte Zeile (Leerzeile davor oder Textanfang bzw. Szenentrenner, Leerzeile danach), höchstens 8 Wörter, kein Satzendezeichen am Ende, danach Fließtext. Diese Zeile ist der Titel. |
+| Szene | Trennzeile aus mindestens 3 Zeichen `*` `-` `_` `=` `~` `#` `•`, z. B. `***` oder `* * *` |
+| Absatz | jede Textzeile; Leerzeilen trennen nur |
+
+Text vor dem ersten Kapitel wird nicht übernommen. Kurze, isolierte Zeilen, auf die kein Fließtext folgt, bleiben Absatz, die Vorschau warnt aber (mögliche verpasste Kapitelgrenze).
 
 ## Installation in k3s
 
@@ -91,7 +93,7 @@ Die Tests laufen ohne Netz und ohne strata. Sie nutzen nur erfundene Texte.
 - Schema Teil 1: Kapitel, Szenen, Chunks mit Volltextindex (FTS5, per Trigger synchron), Protokoll der Modellaufrufe.
 - LLM-Client für strata: Antwort und Denkphase getrennt, JSON-Schema, Wiederholung bei HTTP 429, Key nie in Fehlermeldungen.
 - Startseite und `GET /api/health` zeigen den Zustand von Datenbank und strata (geprüft gegen den echten strata-Host, ohne Modellaufruf).
-- Import des Textexports: Kapitel, Szenen und Absätze nach dem festgelegten Format, Fingerabdruck je Kapitel (neu, geändert, unverändert, entfernt, verschoben), Story- und Fakten-Stücke mit Absatznummern, deutscher Volltextindex. Kapitelliste auf der Startseite und unter `GET /api/chapters`.
+- Import des Textexports: Kapitel (Titelzeile vor Fließtext), Szenen (Trennzeile wie `***`) und Absätze (Parser-Version 2), Fingerabdruck je Kapitel (neu, geändert, unverändert, entfernt, verschoben), Story- und Fakten-Stücke mit Absatznummern, deutscher Volltextindex. Kapitelliste auf der Startseite und unter `GET /api/chapters`.
 - Import im Browser: Datei wählen, Vorschau prüfen, übernehmen (`POST /api/import`, mit `dry_run=true` als Probelauf). Leere Dateien, Dateien über 20 MB und Exporte ohne erkanntes Kapitel werden abgelehnt. Auf der Kommandozeile entspricht `--probe` der Vorschau.
 - Passagensuche ohne Sprachmodell (KH-103), auf der Startseite und unter `GET /api/search`: Treffer je Absatz mit Kapitel, Szene und Absatznummer, Suchwörter hervorgehoben. Modus „Wörter“ (alle Wörter im selben Absatz, jede Wortform, `*` für Wortanfang) oder „genauer Wortlaut“ (Typografie egal). Sortierung nach Relevanz oder Reihenfolge im Buch. Die Suche steht in der Adresse und lässt sich als Lesezeichen merken.
 - Oberfläche: ruhige Startseite über dem Hintergrundbild aus chroma-knowha, Suche als Hauptsache, Treffer lesefreundlich gesetzt. Hinweis auf den Import, solange nichts importiert ist. Kapitelübersicht und technischer Zustand eingeklappt.
