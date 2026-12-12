@@ -44,7 +44,7 @@ def test_sample_novel_import(conn):
     assert count(conn, "chunk", "kind = 'story'") >= 5
     assert count(conn, "chunk", "kind = 'fact'") > count(conn, "chunk", "kind = 'story'")
     run_row = conn.execute("SELECT * FROM import_run").fetchone()
-    assert run_row["chapters_new"] == 3 and run_row["parser_version"] == "2"
+    assert run_row["chapters_new"] == 3 and run_row["parser_version"] == "3"
     assert "Erkannte Kapitel" in format_summary(s) and "  3  Sturmflut" in format_summary(s)
 
 

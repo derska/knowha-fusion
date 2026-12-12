@@ -12,75 +12,83 @@ def test_sample_novel_structure():
     assert result.warnings == []
 
 
-def test_chapter_needs_isolated_short_line_followed_by_prose():
-    text = "Titel A\n\nA1 ist ein Satz.\nA2 ist auch einer.\n\nTitel B\n\nB1 beginnt das Kapitel."
+K = "\n" * 4  # drei Leerzeilen
+
+
+def test_chapter_after_more_than_two_blank_lines():
+    text = "Titel A\n\nA1 ist ein Satz.\nA2 ist auch einer." + K + "Titel B\n\nB1 beginnt das Kapitel."
     a, b = parse_text(text).chapters
     assert a.title == "Titel A" and a.scenes == [["A1 ist ein Satz.", "A2 ist auch einer."]]
     assert b.title == "Titel B" and b.scenes == [["B1 beginnt das Kapitel."]]
 
 
-def test_blank_lines_alone_start_neither_scene_nor_chapter():
-    text = "Titel\n\nEins ist ein Satz.\n\n\n\n\nZwei ist ein Satz.\n\nDrei ist ein Satz."
+def test_two_blank_lines_are_not_enough():
+    text = "Titel A\n\nEin Satz.\n\n\nTitel B\n\nNoch ein Satz."
     (chapter,) = parse_text(text).chapters
-    assert chapter.scenes == [["Eins ist ein Satz.", "Zwei ist ein Satz.", "Drei ist ein Satz."]]
+    assert chapter.paragraphs == ["Ein Satz.", "Titel B", "Noch ein Satz."]
+
+
+def test_chapter_may_start_with_dialogue_and_title_may_have_punctuation():
+    text = "Titel A\n\nEin Satz." + K + "Wohin jetzt?\n\n„Komm her“\n„Nein!“, sagte sie."
+    _, b = parse_text(text).chapters
+    assert b.title == "Wohin jetzt?" and b.paragraphs == ["„Komm her“", "„Nein!“, sagte sie."]
+    text = "Titel A\n\nEin Satz." + K + "»Ja«\n\nText."
+    assert parse_text(text).chapters[1].title == "»Ja«"
+
+
+def test_title_needs_fewer_than_ten_words():
+    nine = "eins zwei drei vier fünf sechs sieben acht neun"
+    assert parse_text("A\n\nText." + K + nine + "\n\nText.").chapters[1].title == nine
+    result = parse_text("A\n\nText." + K + nine + " zehn\n\nText.")
+    assert len(result.chapters) == 1
+    assert "nach 3 Leerzeilen beginnt kein neues Kapitel" in result.warnings[0]
+
+
+def test_title_needs_blank_line_and_text_after_it():
+    result = parse_text("A\n\nText." + K + "Kurze Zeile\nText direkt danach.")
+    assert len(result.chapters) == 1 and result.chapters[0].paragraphs[-2:] == ["Kurze Zeile", "Text direkt danach."]
+    assert len(result.warnings) == 1
+    assert len(parse_text("A\n\nText." + K + "Ende").chapters) == 1  # nichts mehr danach
+    assert len(parse_text("A\n\nText." + K + "Titel\n\n***\n\nText.").chapters) == 1  # Trenner ist kein Text
+
+
+def test_first_line_of_file_needs_no_blank_lines():
+    (chapter,) = parse_text("\n  \nTitel\n\nText.").chapters
+    assert chapter.title == "Titel"
+
+
+def test_blank_lines_alone_start_no_scene():
+    (chapter,) = parse_text("Titel\n\nEins.\n\nZwei.\n\n\nDrei.").chapters
+    assert chapter.scenes == [["Eins.", "Zwei.", "Drei."]]
 
 
 def test_separators_start_scenes():
     for sep in ["***", "* * *", "---", "___", "===", "~~~", "###", "•••", "*-*"]:
-        text = f"Titel\n\nEins ist ein Satz.\n\n{sep}\n\nZwei ist ein Satz.\n{sep}\nDrei ist ein Satz."
+        text = f"Titel\n\nEins.\n\n{sep}\n\nZwei.\n{sep}\nDrei."
         (chapter,) = parse_text(text).chapters
-        assert chapter.scenes == [["Eins ist ein Satz."], ["Zwei ist ein Satz."], ["Drei ist ein Satz."]], sep
+        assert chapter.scenes == [["Eins."], ["Zwei."], ["Drei."]], sep
 
 
 def test_two_characters_or_mixed_text_are_no_separator():
-    text = "Titel\n\nEins ist ein Satz.\n**\nZwei *** drei."
-    (chapter,) = parse_text(text).chapters
-    assert chapter.scenes == [["Eins ist ein Satz.", "**", "Zwei *** drei."]]
+    (chapter,) = parse_text("Titel\n\nEins.\n**\nZwei *** drei.").chapters
+    assert chapter.paragraphs == ["Eins.", "**", "Zwei *** drei."]
 
 
-def test_separator_counts_as_segment_start_and_never_makes_empty_scenes():
-    text = "***\nTitel A\n\n***\n***\nIn A steht ein Satz.\n\n***\nTitel B\n\nIn B steht ein Satz."
-    a, b = parse_text(text).chapters
-    assert (a.title, a.scenes) == ("Titel A", [["In A steht ein Satz."]])
-    assert (b.title, b.scenes) == ("Titel B", [["In B steht ein Satz."]])
-
-
-def test_long_text_line_without_punctuation_counts_as_prose():
-    (chapter,) = parse_text("Titel\n\nund dann ging sie ganz langsam die Treppe hinunter zum Hafen").chapters
-    assert chapter.title == "Titel"
-
-
-def test_not_a_title():
-    base = "Titel\n\nEin erster Satz.\n\n{}\n\nEin weiterer Satz."
-    for line in ["Das ist ein Satz.", "„Komm her“", "Neun Wörter sind für einen Titel leider eins zu viel",
-                 "Wohin?"]:
-        (chapter,) = parse_text(base.format(line)).chapters
-        assert line in chapter.paragraphs, line
-    # nicht isoliert: direkt davor oder danach Text
-    for text in ["Titel\n\nEin Satz.\nKurze Zeile\n\nEin Satz.", "Titel\n\nEin Satz.\n\nKurze Zeile\nEin Satz."]:
-        (chapter,) = parse_text(text).chapters
-        assert "Kurze Zeile" in chapter.paragraphs
-
-
-def test_short_line_without_prose_after_it_is_kept_and_warned():
-    result = parse_text("Titel\n\nEin Satz.\n\nKapitel Zwei\n\nUntertitel\n\nJetzt geht es weiter.")
-    assert [c.title for c in result.chapters] == ["Titel", "Untertitel"]
-    assert result.chapters[0].paragraphs == ["Ein Satz.", "Kapitel Zwei"]
-    assert result.warnings == ["Kapitel 1, Absatz 2: „Kapitel Zwei“ sieht aus wie ein Titel, danach folgt aber "
-                               "kein Fließtext. Fehlt hier eine Kapitelgrenze?"]
+def test_separator_after_title_makes_no_empty_scene():
+    (chapter,) = parse_text("Titel\n\nEins.\n***\n***\nZwei.").chapters
+    assert chapter.scenes == [["Eins."], ["Zwei."]]
 
 
 def test_text_before_first_chapter_is_skipped_with_warning():
-    result = parse_text("Mein Roman\nvon Niemand\n\nTitel\n\nEin Satz.")
+    result = parse_text("Mein Roman\nvon Niemand" + K + "Titel\n\nEin Satz.")
     assert [c.title for c in result.chapters] == ["Titel"]
     assert result.warnings[0].startswith("Vor dem ersten Kapitel stehen 2 Zeilen")
 
 
-def test_leading_blanks_windows_line_endings_and_whitespace_lines():
-    text = "\r\n\r\n  \r\nTitel\r\n\r\nEins.  \r\nZwei.\r\n \t\r\n * * * \r\nDrei.\r\n"
-    (chapter,) = parse_text(text).chapters
-    assert chapter.title == "Titel"
-    assert chapter.scenes == [["Eins.", "Zwei."], ["Drei."]]
+def test_windows_line_endings_and_whitespace_lines():
+    text = "Titel\r\n \r\nEins.  \r\nZwei.\r\n * * * \r\nDrei.\r\n \t\r\n\r\n  \r\nB\r\n\r\nVier.\r\n"
+    a, b = parse_text(text).chapters
+    assert a.scenes == [["Eins.", "Zwei."], ["Drei."]] and b.title == "B"
 
 
 def test_text_and_hash_are_independent_of_export_noise():
@@ -95,7 +103,7 @@ def test_word_count_excludes_title():
 
 
 def test_no_chapter_recognised():
-    result = parse_text("Nur ein Satz.\nUnd noch einer.")
+    result = parse_text("Nur ein Satz, der viel zu lang für einen Titel ist und weiter geht.\nUnd noch einer.")
     assert result.chapters == [] and result.warnings[0].startswith("Kein Kapitelanfang erkannt")
 
 
