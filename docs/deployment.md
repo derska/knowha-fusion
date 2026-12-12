@@ -11,12 +11,38 @@ Gilt für DEV und PROD gleich, nur das Overlay unterscheidet sich (`deploy/k3s/o
 
 Registry und Hostnamen stammen aus chroma-knowha. Sie stehen in `deploy/k3s/overlays/*/kustomization.yaml` und lassen sich dort ändern. Namespace und Namen sind bewusst andere als bei chroma-knowha (`knowha`), damit beide nebeneinander laufen können.
 
-## Einmalig
+## Kurzfassung: mit Skript
+
+Einmalig auf dem Server:
+
+```bash
+git clone https://github.com/derska/knowha-fusion.git
+cd knowha-fusion
+cp .env.example .env      # LLM_API_KEY eintragen; .env ist ignoriert und bleibt auf dem Server
+```
+
+Dazu den Hostnamen auflösbar machen (Schritt 4 unten). Danach, zur Installation und bei jedem Update:
+
+```bash
+bash deploy/deploy.sh prod      # bzw. dev
+```
+
+Das Skript [deploy/deploy.sh](../deploy/deploy.sh) erledigt die Schritte 2, 3, 5 und 6 und vorher `git pull`. Jeder Schritt ist wiederholbar, ein zweiter Lauf ändert nur, was sich geändert hat:
+
+1. `git pull --ff-only` (mit `--no-pull` überspringen)
+2. Datenverzeichnis anlegen und UID 10001 zuweisen, falls nötig
+3. Namespace anlegen. Secret mit `LLM_API_KEY` aus der `.env` setzen. Der Key wird nie ausgegeben und nicht als Argument übergeben. Ohne Key in `.env` bleibt ein vorhandenes Secret unverändert.
+4. Image bauen (mit Commit als Label) und in die Registry schieben
+5. `kubectl apply -k`, Pod neu starten, bis zu 3 Minuten auf Bereitschaft warten
+
+Registry, Tag und Datenpfad liest das Skript aus `deploy/k3s/`. Sie stehen also nur dort. Es benutzt `sudo` für das Datenverzeichnis und `sudo k3s kubectl`. Andere Aufrufe lassen sich setzen, z. B. `DOCKER="sudo docker" bash deploy/deploy.sh prod`. Bricht ein Schritt ab, stoppt das Skript mit der Fehlermeldung. Die Tabelle „Fehlersuche“ unten hilft weiter.
+
+## Von Hand (zum Nachschlagen)
 
 **1. Repo auf den Server holen**
 
 ```bash
-git clone <repo-url> knowha-fusion
+git clone https://github.com/derska/knowha-fusion.git
 cd knowha-fusion
 ```
 
@@ -37,7 +63,7 @@ sudo k3s kubectl create namespace knowha-fusion
 
 **4. Hostnamen auflösbar machen.** `knowha-fusion.ska` bzw. `knowha-fusion-dev.ska` müssen auf den Server zeigen: im lokalen DNS oder in der `hosts`-Datei des Rechners, von dem aus der Browser zugreift (wie bei `knowha.ska`).
 
-## Bei jeder neuen Version
+### Bei jeder neuen Version (von Hand)
 
 **5. Image bauen und in die Registry schieben** (Beispiel PROD; für DEV `skas_devbox:5000/knowha-fusion:dev`):
 

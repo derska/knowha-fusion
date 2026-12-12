@@ -42,7 +42,7 @@ Erwartetes Format des Exports:
 
 ## Installation in k3s
 
-Schritt für Schritt in [docs/deployment.md](docs/deployment.md).
+Auf dem Server, zur Installation und bei jedem Update: `bash deploy/deploy.sh prod` (bzw. `dev`). Vorbereitung und Einzelschritte: [docs/deployment.md](docs/deployment.md).
 
 ## Konfiguration
 
