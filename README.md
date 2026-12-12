@@ -14,7 +14,7 @@ Voraussetzung: [uv](https://docs.astral.sh/uv/). uv installiert Python 3.12 selb
 
 ```bash
 uv sync                      # Abhängigkeiten in .venv
-cp .env.example .env         # LLM_API_KEY eintragen
+cp .env.example .env         # Adresse, Modell und ggf. LLM_API_KEY prüfen
 uv run uvicorn app.main:app --reload
 ```
 
@@ -50,7 +50,7 @@ Alle Werte kommen aus Umgebungsvariablen bzw. `.env` (Vorlage `.env.example`):
 
 | Variable | Bedeutung | Standard |
 |---|---|---|
-| `LLM_BASE_URL` | OpenAI-kompatible Adresse von strata, mit `/v1` | `http://localhost:8080/v1` |
+| `LLM_BASE_URL` | OpenAI-kompatible Adresse von strata, mit `/v1` (derzeit Port 1234) | `http://localhost:8080/v1` |
 | `LLM_API_KEY` | API-Key für strata | leer |
 | `LLM_MODEL` | Modellname bei strata | leer (Pflicht für Modellaufrufe) |
 | `LLM_TIMEOUT_S` | Zeitlimit je Anfrage in Sekunden | `300` |
@@ -75,7 +75,8 @@ Die Tests laufen ohne Netz und ohne strata. Sie nutzen nur erfundene Texte.
 | `app/llm/client.py` | Aufruf von strata (übernommen aus duke-knowha, angepasst) |
 | `app/importer/` | Textexport lesen (`parse.py`), in Stücke zerlegen (`chunking.py`, Idee aus chroma-knowha), mit der Datenbank abgleichen (`sync.py`), Kommandozeile (`__main__.py`) |
 | `app/search/text.py` | Wörter und deutscher Stamm (Snowball) für den Volltextindex |
-| `web/` | Oberfläche: HTML, CSS, JS ohne Build-Schritt |
+| `app/search/passages.py` | Passagensuche: Trefferliste je Absatz mit Fundstelle und Hervorhebung |
+| `web/` | Oberfläche: HTML, CSS, JS ohne Build-Schritt (`index.html`, `app.js`, `style.css`) |
 | `Dockerfile`, `deploy/k3s/` | Image und k3s-Manifeste (Kustomize, Overlays DEV/PROD, aus chroma-knowha übernommen); Anleitung: [docs/deployment.md](docs/deployment.md) |
 | `tests/` | pytest, `tests/data/` erfundene Beispieltexte |
 | `docs/` | Ausgangslage, Bewertung, Installation in k3s |
@@ -88,8 +89,10 @@ Die Tests laufen ohne Netz und ohne strata. Sie nutzen nur erfundene Texte.
 - LLM-Client für strata: Antwort und Denkphase getrennt, JSON-Schema, Wiederholung bei HTTP 429, Key nie in Fehlermeldungen.
 - Startseite und `GET /api/health` zeigen den Zustand von Datenbank und strata (geprüft gegen den echten strata-Host, ohne Modellaufruf).
 - Import des Textexports: Kapitel, Szenen und Absätze nach dem festgelegten Format, Fingerabdruck je Kapitel (neu, geändert, unverändert, entfernt, verschoben), Story- und Fakten-Stücke mit Absatznummern, deutscher Volltextindex. Kapitelliste auf der Startseite und unter `GET /api/chapters`.
-- Nur mit dem erfundenen Beispielroman getestet, noch nicht mit dem echten Export.
+- Passagensuche ohne Sprachmodell (KH-103), auf der Startseite und unter `GET /api/search`: Treffer je Absatz mit Kapitel, Szene und Absatznummer, Suchwörter hervorgehoben. Modus „Wörter“ (alle Wörter im selben Absatz, jede Wortform, `*` für Wortanfang) oder „genauer Wortlaut“ (Typografie egal). Sortierung nach Relevanz oder Reihenfolge im Buch. Die Suche steht in der Adresse und lässt sich als Lesezeichen merken.
+- Deployment in k3s mit `deploy/deploy.sh` läuft (vom Autor auf PROD ausgerollt). Adresse und Modell kommen aus der `.env` auf dem Server.
+- Import und Suche sind automatisch nur mit dem erfundenen Beispielroman getestet.
 
 **Fehlt noch**
-- Suche (Volltext in der Oberfläche, Embeddings auf der CPU), Antworten mit Fundstelle, Testfragen-Katalog, Story-Bibel, Überarbeiten, Schreiben.
-- Deployment in k3s: Dockerfile, Manifeste und Anleitung sind da, aber noch nie gebaut oder ausgerollt (lokal gibt es weder Docker noch kubectl).
+- Suche nach Bedeutung (Embeddings auf der CPU, KH-005), Antworten mit Fundstelle (KH-006), Testfragen-Katalog (KH-002), Story-Bibel, Überarbeiten, Schreiben.
+- Die Oberfläche der Passagensuche ist nicht automatisch getestet, nur die API dahinter.

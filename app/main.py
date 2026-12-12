@@ -10,12 +10,13 @@ from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.staticfiles import StaticFiles
 
 from app import db
 from app.config import REPO_ROOT, Settings, get_settings
 from app.llm.client import server_health
+from app.search.passages import MAX_LIMIT, QueryError, search_passages
 
 WEB_DIR = REPO_ROOT / "web"
 
@@ -59,6 +60,18 @@ def chapters(conn: Conn) -> list[dict[str, Any]]:
         "count(s.id) AS scenes, coalesce(max(s.par_end), 0) AS paragraphs "
         "FROM chapter c LEFT JOIN scene s ON s.chapter_id = c.id GROUP BY c.id ORDER BY c.ordinal")
     return [dict(r) for r in rows]
+
+
+@router.get("/search")
+def search(
+    conn: Conn, q: str, mode: str = "words", sort: str = "relevance",
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 100,
+) -> dict[str, Any]:
+    """Passagensuche ohne Sprachmodell (app/search/passages.py)."""
+    try:
+        return search_passages(conn, q, mode=mode, sort=sort, limit=limit)
+    except QueryError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
 @router.get("/imports/latest")
