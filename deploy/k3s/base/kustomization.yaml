@@ -21,5 +21,6 @@ configMapGenerator:
   - name: knowha-fusion-config
     literals:
       - DATA_DIR=/data
-      - LLM_BASE_URL=http://192.168.1.208:8080/v1
-      - LLM_MODEL=qwen3.8-flash-next-iq3_s
+      # Standardwerte; die LLM_*-Zeilen der .env auf dem Server haben Vorrang (deploy/deploy.sh, Secret)
+      - LLM_BASE_URL=http://192.168.1.208:1234/v1
+      - LLM_MODEL=qwen4-35b-a3b-ud-q8_k_xl

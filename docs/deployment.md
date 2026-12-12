@@ -31,7 +31,7 @@ Das Skript [deploy/deploy.sh](../deploy/deploy.sh) erledigt die Schritte 2, 3, 5
 
 1. `git pull --ff-only` (mit `--no-pull` überspringen)
 2. Datenverzeichnis anlegen und UID 10001 zuweisen, falls nötig
-3. Namespace anlegen. Secret mit `LLM_API_KEY` aus der `.env` setzen. Der Key wird nie ausgegeben und nicht als Argument übergeben. Ein leerer Wert (`LLM_API_KEY=`) ist erlaubt, wenn strata ohne Key läuft. Fehlt die Zeile ganz, bleibt ein vorhandenes Secret unverändert.
+3. Namespace anlegen. Die `LLM_*`-Zeilen der `.env` (`LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, `LLM_TIMEOUT_S`, `LLM_MAX_ATTEMPTS`) kommen in das Secret `knowha-fusion-llm` und haben im Pod Vorrang vor den Standardwerten der ConfigMap. **Die `.env` auf dem Server bestimmt also Adresse und Modell.** Auskommentierte Zeilen zählen nicht. Ein leerer `LLM_API_KEY=` ist erlaubt, wenn strata ohne Key läuft. Der Key wird nie ausgegeben und nicht als Argument übergeben. Enthält die `.env` keine `LLM_*`-Zeile, bleibt ein vorhandenes Secret unverändert.
 4. Image bauen (mit Commit als Label) und in die Registry schieben
 5. `kubectl apply -k`, Pod neu starten, bis zu 3 Minuten auf Bereitschaft warten
 
@@ -109,7 +109,7 @@ sudo k3s kubectl -n knowha-fusion exec deploy/knowha-fusion -- python -c "import
 | Pod startet nicht, `CreateContainerConfigError` | Secret `knowha-fusion-llm` fehlt (Schritt 3) |
 | `unable to open database file` im Log | Datenverzeichnis gehört nicht UID 10001 (Schritt 2) |
 | `invalid reference format` beim Bauen oder Ziehen (DEV) | Unterstrich im Registry-Namen `skas_devbox`, siehe chroma-knowha KH-011: Alias mit Bindestrich in `/etc/hosts` und `registries.yaml` oder die IP verwenden |
-| Startseite: Sprachmodell „nicht erreichbar“ | Pod erreicht `192.168.1.208:8080` nicht, oder strata läuft nicht |
+| Startseite: Sprachmodell „nicht erreichbar“ | Adresse oder Port in `LLM_BASE_URL` falsch (strata-Port prüfen: `curl http://<host>:<port>/health`), `.env` geändert, aber `deploy.sh` nicht erneut ausgeführt, oder strata läuft nicht |
 | Image wird nicht neu gezogen | `rollout restart` aus Schritt 6 vergessen |
 
 ## Sicherung

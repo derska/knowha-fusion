@@ -7,7 +7,8 @@
 # Schritte (docs/deployment.md):
 #   1. git pull (nur Fast-Forward)
 #   2. Datenverzeichnis anlegen, Besitzer UID 10001
-#   3. Namespace und Secret mit LLM_API_KEY aus der .env im Repo-Root (ignoriert, nie im Repo)
+#   3. Namespace und Secret mit den LLM_*-Werten aus der .env im Repo-Root (ignoriert, nie im Repo).
+#      Sie überschreiben im Pod die Standardwerte aus der ConfigMap (deploy/k3s/base/kustomization.yaml).
 #   4. Image bauen und in die Registry schieben
 #   5. Ausrollen, Pod neu starten, auf Bereitschaft warten
 # Jeder Schritt ist wiederholbar: Ein zweiter Lauf ändert nur, was sich geändert hat.
@@ -82,25 +83,35 @@ sudo chmod 750 "$DATA_PATH"
 step "3/5 Namespace und Secret"
 $KUBECTL create namespace "$NAMESPACE" --dry-run=client -o yaml | $KUBECTL apply -f -
 
-# Steht LLM_API_KEY in .env, gilt der Wert, auch leer (strata ohne Key). Fehlt die Zeile, bleibt ein vorhandenes
-# Secret unverändert; gibt es keins, wird eins mit leerem Key angelegt.
-KEY=""
-HAS_KEY_LINE=0
-if [[ -f .env ]] && grep -qE '^[[:space:]]*LLM_API_KEY=' .env; then
-  HAS_KEY_LINE=1
-  # Letzte Zeile LLM_API_KEY=… ohne Anführungszeichen; der Wert wird nie ausgegeben
-  KEY="$(grep -E '^[[:space:]]*LLM_API_KEY=' .env | tail -n1 | tr -d '\r' | sed -E 's/^[^=]*=//; s/^["'\'']//; s/["'\'']$//')"
+# Alle nicht auskommentierten LLM_*-Zeilen der .env kommen ins Secret (je Variable die letzte Zeile, ohne
+# Anführungszeichen). Ein leerer LLM_API_KEY ist erlaubt (strata ohne Key). Enthält .env keine LLM_*-Zeile, bleibt ein
+# vorhandenes Secret unverändert; gibt es keins, wird eins mit leerem Key angelegt. Werte werden nie ausgegeben.
+LLM_VARS="LLM_BASE_URL LLM_MODEL LLM_API_KEY LLM_TIMEOUT_S LLM_MAX_ATTEMPTS"
+ENV_LINES=""
+FOUND=""
+if [[ -f .env ]]; then
+  for var in $LLM_VARS; do
+    if grep -qE "^[[:space:]]*$var=" .env; then
+      value="$(grep -E "^[[:space:]]*$var=" .env | tail -n1 | tr -d '\r' | sed -E 's/^[^=]*=//; s/^["'\'']//; s/["'\'']$//')"
+      ENV_LINES+="$var=$value"$'\n'
+      FOUND+=" $var"
+    fi
+  done
+  unset value
 fi
-if (( HAS_KEY_LINE )) || ! $KUBECTL -n "$NAMESPACE" get secret "$SECRET" >/dev/null 2>&1; then
+if [[ -n "$FOUND" ]] || ! $KUBECTL -n "$NAMESPACE" get secret "$SECRET" >/dev/null 2>&1; then
+  [[ "$FOUND" == *LLM_API_KEY* ]] || ENV_LINES+="LLM_API_KEY="$'\n'
   # Über stdin, damit der Key nicht in der Prozessliste steht
-  printf 'LLM_API_KEY=%s\n' "$KEY" \
+  printf '%s' "$ENV_LINES" \
     | $KUBECTL -n "$NAMESPACE" create secret generic "$SECRET" --from-env-file=/dev/stdin --dry-run=client -o yaml \
     | $KUBECTL apply -f -
-  if [[ -n "$KEY" ]]; then echo "Secret $SECRET mit Key aus .env gesetzt"; else echo "Secret $SECRET ohne Key gesetzt (strata ohne Key)"; fi
+  echo "Secret $SECRET gesetzt aus .env:${FOUND:- (nichts, leerer Key)}"
+  # Nur Adresse und Modell zeigen, nie den Key
+  grep -E '^LLM_(BASE_URL|MODEL)=' <<<"$ENV_LINES" | sed 's/^/  /' || true
 else
-  echo "keine Zeile LLM_API_KEY in .env, vorhandenes Secret $SECRET bleibt"
+  echo "keine LLM_*-Zeile in .env, vorhandenes Secret $SECRET bleibt"
 fi
-unset KEY
+unset ENV_LINES
 
 # --- 4. Image --------------------------------------------------------------------------------
 step "4/5 Image bauen und schieben: $IMAGE"
