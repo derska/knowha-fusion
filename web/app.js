@@ -398,7 +398,8 @@ async function loadBible() {
     state.className = "summary";
     if (job.running) {
       const halting = job.stop_requested ? " Hält nach diesem Kapitel an." : "";
-      state.textContent = `Liest ${job.current ?? "…"}: ${de(job.done)} von ${de(job.total)} Kapiteln fertig.${halting}`;
+      const focus = job.focus ? ` (gezielt für ${job.focus})` : "";
+      state.textContent = `Liest ${job.current ?? "…"}${focus}: ${de(job.done)} von ${de(job.total)} Kapiteln fertig.${halting}`;
       progress.hidden = false;
       progress.max = job.total || 1;
       progress.value = job.done;
@@ -426,7 +427,7 @@ async function loadBible() {
           text += ` Bisher ${de(ch.dropped)} Angaben ohne Beleg verworfen${avg}.`;
         }
         if (job.finished_at) {
-          text += ` Letzter Lauf: ${de(job.done)} Kapitel gelesen, dabei ${de(job.figures)} Angaben zu Figuren und ` +
+          text += ` Letzter Lauf${job.focus ? ` (gezielt für ${job.focus})` : ""}: ${de(job.done)} Kapitel gelesen, dabei ${de(job.figures)} Angaben zu Figuren und ` +
             `${de(job.relations)} zu Beziehungen übernommen, ${de(job.dropped)} ohne Beleg verworfen.`;
         }
         state.textContent = text;
@@ -434,6 +435,7 @@ async function loadBible() {
       if (bibleWasRunning) {
         bibleWasRunning = false;
         loadFigures();
+        fillPersonList();
         if (selectedFigure) showFigure(selectedFigure, false);
       }
     }
@@ -447,8 +449,12 @@ async function loadBible() {
 
 async function startReading() {
   const value = $("bible-chapter").value;
+  const person = $("bible-person").value.trim();
   const params = new URLSearchParams();
-  if (value === "all") {
+  if (person) {
+    params.set("name", person);
+    if (value && value !== "all") params.set("chapter_id", value);
+  } else if (value === "all") {
     if (!confirm("Alle Kapitel neu lesen lassen? Das dauert je Kapitel etwa eine halbe Minute. " +
                  "Bestätigte und verworfene Angaben bleiben erhalten.")) return;
     params.set("everything", "true");
@@ -751,6 +757,18 @@ async function renderFigure(f) {
   if (f.status !== "confirmed") decide.append(actionButton("Bestätigen", patch({ status: "confirmed" }), false));
   if (f.status !== "rejected") decide.append(actionButton("Verwerfen", patch({ status: "rejected" })));
   if (f.status !== "proposed") decide.append(actionButton("Wieder als Vorschlag", patch({ status: "proposed" })));
+  decide.append(actionButton("Beziehungen suchen lassen", async () => {
+    try {
+      const job = await sendJson(`api/bible/run?figure_id=${f.id}`, "POST");
+      msg.className = "summary";
+      msg.textContent = `Gezielter Durchgang für ${f.name} läuft: ${de(job.total)} Kapitel. Fortschritt oben unter „Lesen lassen“.`;
+      pollCount = 0;
+      bibleWasRunning = true;
+      loadBible();
+    } catch (e) {
+      warn(msg, e.message);
+    }
+  }));
   parts.push(decide, msg);
 
   // Umbenennen und Zusammenführen: eingeklappt, damit die Entscheidung im Vordergrund steht
@@ -892,8 +910,22 @@ async function fillChapterFilter() {
   } catch (e) { /* Filter bleibt bei „alle Kapitel“ */ }
 }
 
+// Namen bekannter Figuren als Vorschläge für das Feld „nur für Person“
+async function fillPersonList() {
+  try {
+    const figs = await getJson("api/figures?status=open");
+    const names = [...new Set(figs.map((f) => f.name))].sort((a, b) => a.localeCompare(b, "de"));
+    $("figure-names").replaceChildren(...names.map((n) => {
+      const o = document.createElement("option");
+      o.value = n;
+      return o;
+    }));
+  } catch (e) { /* ohne Vorschläge */ }
+}
+
 function openFigures() {
   fillChapterOptions();
+  fillPersonList();
   fillChapterFilter();
   loadBible();
   loadFigures();

@@ -113,9 +113,15 @@
         <select id="bible-chapter" class="field">
           <option value="">neue und geänderte Kapitel</option>
         </select>
+        <label class="visually-hidden" for="bible-person">Nur für eine Person</label>
+        <input id="bible-person" class="field" type="text" list="figure-names" maxlength="100"
+               placeholder="nur für Person (optional)" autocomplete="off">
+        <datalist id="figure-names"></datalist>
         <button id="bible-start" type="button" class="btn">Lesen lassen</button>
         <button id="bible-stop" type="button" class="btn secondary" hidden>Anhalten</button>
       </div>
+      <p class="hint small-text">Mit einem Namen liest das Modell gezielt die Kapitel, in denen diese Person vorkommt,
+        und sucht ihre Beziehungen. Das ergänzt nur, bisherige Vorschläge bleiben.</p>
       <ul id="bible-errors" class="warn-list" hidden></ul>
     </div>
 

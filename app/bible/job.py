@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from app import db
-from app.bible.extract import ChatClient, ExtractError, extract_chapter
+from app.bible.extract import ChatClient, ExtractError, Focus, extract_chapter
 from app.bible.store import apply_extraction, record_error
 from app.search.passages import chapter_paragraphs
 
@@ -29,6 +29,7 @@ class JobState:
     total: int = 0
     done: int = 0
     current: str | None = None
+    focus: str | None = None  # Name der Figur bei einem gezielten Durchgang
     stop_requested: bool = False
     started_at: float | None = None
     finished_at: float | None = None
@@ -51,13 +52,15 @@ class BibleJob:
         with self._lock:
             return asdict(self._state)
 
-    def start(self, chapter_ids: list[int]) -> bool:
-        """False, wenn schon ein Lauf aktiv ist."""
+    def start(self, chapter_ids: list[int], focus: Focus | None = None) -> bool:
+        """False, wenn schon ein Lauf aktiv ist. Mit focus: gezielter Durchgang für diese Figur."""
         with self._lock:
             if self._state.running:
                 return False
-            self._state = JobState(running=True, total=len(chapter_ids), started_at=time.time())
-            self._thread = threading.Thread(target=self._run, args=(list(chapter_ids),), name="bibel", daemon=True)
+            self._state = JobState(running=True, total=len(chapter_ids), started_at=time.time(),
+                                   focus=focus.name if focus else None)
+            self._thread = threading.Thread(target=self._run, args=(list(chapter_ids), focus), name="bibel",
+                                            daemon=True)
             self._thread.start()
             return True
 
@@ -76,7 +79,7 @@ class BibleJob:
             for k, v in values.items():
                 setattr(self._state, k, v)
 
-    def _run(self, chapter_ids: list[int]) -> None:
+    def _run(self, chapter_ids: list[int], focus: Focus | None = None) -> None:
         conn = db.connect(self._db_path)
         try:
             client = self._client_factory()
@@ -92,10 +95,13 @@ class BibleJob:
                 self._update(current=label)
                 try:
                     extraction = extract_chapter(conn, client, model=self._model, ordinal=row["ordinal"],
-                                                 title=row["title"], paragraphs=chapter_paragraphs(row["text"]))
-                    counts = apply_extraction(conn, row["id"], row["content_hash"], extraction)
+                                                 title=row["title"], paragraphs=chapter_paragraphs(row["text"]),
+                                                 focus=focus)
+                    counts = apply_extraction(conn, row["id"], row["content_hash"], extraction,
+                                              additive=focus is not None)
                 except ExtractError as exc:
-                    record_error(conn, row["id"], row["content_hash"], str(exc))
+                    if focus is None:  # ein gezielter Durchgang ändert den Lesestand des Kapitels nicht
+                        record_error(conn, row["id"], row["content_hash"], str(exc))
                     self._advance(error=f"{label}: {exc}")
                     continue
                 self._advance(counts=counts)

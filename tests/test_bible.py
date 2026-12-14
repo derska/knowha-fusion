@@ -2,6 +2,7 @@
 nachgestelltes Modell antwortet je Kapiteltitel mit festem JSON."""
 
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -59,10 +60,12 @@ class FakeModel:
         self.fail = fail or set()
         self.finish = finish
         self.calls = []
+        self.prompts = []
 
     def chat(self, system, user, **kw):
-        title = user.split("„", 1)[1].split("“", 1)[0]
+        title = re.search(r"Kapitel \d+ „([^“]+)“", user).group(1)
         self.calls.append(title)
+        self.prompts.append(user)
         if title in self.fail:
             raise LLMError("LLM-Endpunkt nicht erreichbar (ConnectionRefusedError)")
         return LLMResult(text=json.dumps(self.answers.get(title, {"figuren": [], "beziehungen": []})),
@@ -669,3 +672,76 @@ def test_api_filter_and_create_relation(client):
     assert bad.status_code == 422 and "zwei verschiedene" in bad.json()["detail"]
     assert client.post("/api/relations", json={"from_id": 9999, "to_id": figs["Dr. Hansen"],
                                                 "kind": "Arzt"}).status_code == 404
+
+
+# --- Gezielter Durchgang für eine Person -----------------------------------------------------
+
+def test_focus_by_free_name_finds_chapters_by_text(conn):
+    focus, ids = store.focus_for(conn, name="Hansen")
+    assert focus.name == "Hansen" and focus.aliases == ()
+    assert ids == [chapter_ids(conn)[2]]
+    with pytest.raises(ValueError):
+        store.focus_for(conn, name=" ")
+
+
+def test_focus_for_known_figure_uses_its_names_and_chapters(conn):
+    read(conn)
+    focus, ids = store.focus_for(conn, name="Jonte")  # Name gehört schon zu „Jonte Matthiesen“
+    assert focus.name == "Jonte Matthiesen" and "Jonte" in focus.aliases
+    assert ids == chapter_ids(conn)
+    onkel = figure_id(conn, "Der Onkel")
+    focus, ids = store.focus_for(conn, figure_id=onkel)
+    assert ids[0] == chapter_ids(conn)[0]  # Kapitel seiner Belege, Bezeichnung nur dort
+    with pytest.raises(store.NotFound):
+        store.focus_for(conn, figure_id=9999)
+
+
+def test_descriptor_matches_without_article():
+    assert store._mentioned("Er gab dem Händler das Geld.", ["der Händler"])
+    assert not store._mentioned("Er gab dem Fischer das Geld.", ["der Händler"])
+
+
+def test_focus_pass_adds_without_replacing(conn):
+    read(conn)
+    k3 = chapter_ids(conn)[2]
+    before = conn.execute("SELECT count(*) FROM evidence WHERE chapter_id = ?", (k3,)).fetchone()[0]
+    reading = conn.execute("SELECT * FROM bible_reading WHERE chapter_id = ?", (k3,)).fetchone()
+    answers = {K3: {"figuren": [fig("Dr. Hansen", "Dr. Hansen vom Festland schickte per Funk Grüße")],
+                    "beziehungen": [rel_t("Dr. Hansen", "Jonte", "Bekannter", "besteht",
+                                          "schickte per Funk Grüße, z. B. an Jonte und die Fischer")]}}
+    model = FakeModel(answers)
+    row = conn.execute("SELECT * FROM chapter WHERE id = ?", (k3,)).fetchone()
+    focus, _ = store.focus_for(conn, name="Dr. Hansen")
+    ex = extract_chapter(conn, model, model="m", ordinal=3, title=K3, paragraphs=chapter_paragraphs(row["text"]),
+                         focus=focus)
+    counts = store.apply_extraction(conn, k3, row["content_hash"], ex, additive=True)
+    assert counts == {"figures": 1, "relations": 1, "dropped": 0}
+    assert model.prompts[0].startswith("In diesem Durchgang geht es um die Figur „Dr. Hansen“")
+    assert conn.execute("SELECT count(*) FROM evidence WHERE chapter_id = ?", (k3,)).fetchone()[0] == before + 1
+    assert conn.execute("SELECT * FROM bible_reading WHERE chapter_id = ?", (k3,)).fetchone()[:] == reading[:]
+    assert [r["kind"] for r in store.figure_detail(conn, figure_id(conn, "Dr. Hansen"))["relations"]] == ["Bekannter"]
+    assert conn.execute("SELECT count(*) FROM llm_call WHERE purpose = 'bibel.figur'").fetchone()[0] == 1
+
+
+def test_api_focus_run(client):
+    run_and_wait(client)
+    before = client.get("/api/bible").json()["chapters"]
+    r = client.post("/api/bible/run", params={"name": "Hansen"})
+    assert r.status_code == 200 and r.json()["focus"] == "Hansen" and r.json()["total"] == 1
+    client.app_.state.bible_job.wait(10)
+    assert client.model.calls[-1] == K3
+    after = client.get("/api/bible").json()
+    assert after["chapters"] == before and after["job"]["focus"] == "Hansen"  # Lesestand unverändert
+    # Fehler im gezielten Durchgang ändert den Lesestand nicht
+    client.model.fail = {K3}
+    client.post("/api/bible/run", params={"name": "Hansen"})
+    client.app_.state.bible_job.wait(10)
+    assert client.get("/api/bible").json()["chapters"]["errors"] == 0
+    client.model.fail = set()
+    figs = {f["name"]: f["id"] for f in client.get("/api/figures").json()}
+    chapter = client.get("/api/chapters").json()[1]["id"]
+    r = client.post("/api/bible/run", params={"figure_id": figs["Jonte Matthiesen"], "chapter_id": chapter})
+    assert r.json()["total"] == 1 and r.json()["focus"] == "Jonte Matthiesen"
+    client.app_.state.bible_job.wait(10)
+    assert client.post("/api/bible/run", params={"name": "Okke"}).status_code == 409
+    assert client.post("/api/bible/run", params={"figure_id": 9999}).status_code == 404

@@ -17,6 +17,7 @@ from app.llm.client import LLMError, LLMResult
 
 PROMPT_VERSION = "figuren-2"  # 2: Zeit der Beziehung (besteht, früher, beginnt, endet)
 PURPOSE = "bibel.figuren"
+FOCUS_PURPOSE = "bibel.figur"  # gezielter Durchgang für eine Figur
 # Längere Kapitel werden an Absatzgrenzen geteilt. 40.000 Zeichen sind grob 10.000 Tokens und lassen im
 # KV-residenten Kontext von strata (32.768 Tokens) Platz für Denkphase und Antwort.
 PART_MAX_CHARS = 40_000
@@ -65,6 +66,19 @@ SCHEMA: dict[str, Any] = {
 class ChatClient(Protocol):
     def chat(self, system: str, user: str, *, max_tokens: int | None = None, temperature: float = 0.0,
              json_schema: dict[str, Any] | None = None, schema_name: str = "antwort") -> LLMResult: ...
+
+
+@dataclass(frozen=True)
+class Focus:
+    """Gezielter Durchgang: eine Figur mit ihren Namen. Das Modell soll sie und alle ihre Beziehungen erfassen."""
+    name: str
+    aliases: tuple[str, ...] = ()
+
+    def instruction(self) -> str:
+        also = f" (auch genannt: {', '.join(self.aliases)})" if self.aliases else ""
+        return (f"In diesem Durchgang geht es um die Figur „{self.name}“{also}. Erfasse sie als Figur, auch wenn sie "
+                "nur erwähnt wird, und alle ihre Beziehungen zu anderen Figuren, die der Abschnitt belegt. Andere "
+                "Figuren nur, wenn sie mit ihr in Beziehung stehen.")
 
 
 class ExtractError(Exception):
@@ -154,11 +168,11 @@ def parse_answer(text: str, into: Extraction, call_id: int | None = None) -> Non
 
 
 def _log_call(conn: sqlite3.Connection, model: str, input_chars: int, result: LLMResult | None,
-              error: str | None) -> int:
+              error: str | None, purpose: str = PURPOSE) -> int:
     cur = conn.execute(
         "INSERT INTO llm_call (purpose, prompt_version, model, input_chars, response_text, reasoning_text, "
         "finish_reason, tokens_in, tokens_out, duration_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (PURPOSE, PROMPT_VERSION, result.model if result else model, input_chars,
+        (purpose, PROMPT_VERSION, result.model if result else model, input_chars,
          result.text if result else None, result.reasoning if result else None,
          result.finish_reason if result else None, result.tokens_in if result else None,
          result.tokens_out if result else None, result.duration_ms if result else None, error))
@@ -167,19 +181,22 @@ def _log_call(conn: sqlite3.Connection, model: str, input_chars: int, result: LL
 
 
 def extract_chapter(conn: sqlite3.Connection, client: ChatClient, *, model: str, ordinal: int, title: str,
-                    paragraphs: list[str]) -> Extraction:
-    """Ein Aufruf je Abschnitt des Kapitels. Jeder Aufruf steht mit Rohantwort in llm_call."""
+                    paragraphs: list[str], focus: Focus | None = None) -> Extraction:
+    """Ein Aufruf je Abschnitt des Kapitels. Jeder Aufruf steht mit Rohantwort in llm_call.
+    Mit focus: gezielter Durchgang für diese Figur (Zusatzauftrag vor dem Text)."""
     result = Extraction()
+    purpose = FOCUS_PURPOSE if focus else PURPOSE
+    task = f"{focus.instruction()}\n\n" if focus else ""
     parts = split_parts(paragraphs)
     for n, part in enumerate(parts, start=1):
         label = f" (Teil {n} von {len(parts)})" if len(parts) > 1 else ""
-        user = f"Kapitel {ordinal} „{title}“{label}:\n\n" + "\n".join(part)
+        user = f"{task}Kapitel {ordinal} „{title}“{label}:\n\n" + "\n".join(part)
         try:
             answer = client.chat(SYSTEM, user, max_tokens=MAX_TOKENS, json_schema=SCHEMA, schema_name="figuren")
         except LLMError as exc:
-            _log_call(conn, model, len(user), None, str(exc))
+            _log_call(conn, model, len(user), None, str(exc), purpose)
             raise ExtractError(str(exc)) from None
-        call_id = _log_call(conn, model, len(user), answer, None)
+        call_id = _log_call(conn, model, len(user), answer, None, purpose)
         result.call_ids.append(call_id)
         result.duration_ms += answer.duration_ms
         if answer.finish_reason == "length":

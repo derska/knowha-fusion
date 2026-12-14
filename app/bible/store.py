@@ -14,8 +14,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from app.bible.extract import PROMPT_VERSION, TIMES, Extraction
-from app.bible.quotes import is_descriptor, locate, name_key
+from app.bible.extract import PROMPT_VERSION, TIMES, Extraction, Focus
+from app.bible.quotes import comparable, is_descriptor, locate, name_key
 from app.search.passages import chapter_paragraphs
 
 STATUSES = ("proposed", "confirmed", "rejected")
@@ -156,15 +156,19 @@ def cleanup(conn: sqlite3.Connection) -> None:
 
 
 def apply_extraction(conn: sqlite3.Connection, chapter_id: int, content_hash: str,
-                     extraction: Extraction) -> dict[str, int] | None:
+                     extraction: Extraction, *, additive: bool = False) -> dict[str, int] | None:
     """Vorschläge eines Kapitels übernehmen. None, wenn sich das Kapitel inzwischen geändert hat (dann nichts
-    schreiben, beim nächsten Lauf neu lesen)."""
+    schreiben, beim nächsten Lauf neu lesen).
+    additive (gezielter Durchgang für eine Figur): nur hinzufügen. Die Belege des normalen Lesens bleiben, und der
+    Lesestand des Kapitels ändert sich nicht. Ein späteres normales Lesen des Kapitels ersetzt auch diese Belege;
+    was der Autor bis dahin bestätigt hat, bleibt."""
     with _transaction(conn):
         row = conn.execute("SELECT text, content_hash FROM chapter WHERE id = ?", (chapter_id,)).fetchone()
         if row is None or row["content_hash"] != content_hash:
             return None
         paragraphs = chapter_paragraphs(row["text"])
-        conn.execute("DELETE FROM evidence WHERE chapter_id = ?", (chapter_id,))
+        if not additive:
+            conn.execute("DELETE FROM evidence WHERE chapter_id = ?", (chapter_id,))
         figures, relations, dropped = set(), set(), extraction.skipped
         for f in extraction.figures:
             paragraph = locate(f.quote, paragraphs)
@@ -187,8 +191,10 @@ def apply_extraction(conn: sqlite3.Connection, chapter_id: int, content_hash: st
             _evidence(conn, chapter_id, paragraph, r.quote, r.kind, relation_id=relation_id, call_id=r.call_id,
                       time=r.time)
             relations.add(relation_id)
-        cleanup(conn)
         counts = {"figures": len(figures), "relations": len(relations), "dropped": dropped}
+        if additive:
+            return counts
+        cleanup(conn)
         conn.execute(
             "INSERT INTO bible_reading (chapter_id, content_hash, prompt_version, status, error, figures, relations, "
             "dropped, duration_ms) VALUES (?, ?, ?, 'ok', NULL, ?, ?, ?, ?) ON CONFLICT (chapter_id) DO UPDATE SET "
@@ -198,6 +204,54 @@ def apply_extraction(conn: sqlite3.Connection, chapter_id: int, content_hash: st
             (chapter_id, content_hash, PROMPT_VERSION, counts["figures"], counts["relations"], dropped,
              extraction.duration_ms))
         return counts
+
+
+# --- Gezielter Durchgang für eine Figur ------------------------------------------------------
+
+def _mentioned(text: str, names: list[str]) -> bool:
+    """Kommt einer der Namen im Text vor? Bei Bezeichnungen zählt das Wort nach dem Artikel („Händler“ auch in
+    „dem Händler“)."""
+    plain = comparable(text)
+    for name in names:
+        probe = name.strip().partition(" ")[2] if is_descriptor(name) else name
+        probe = comparable(probe)
+        if len(probe) >= 2 and probe in plain:
+            return True
+    return False
+
+
+def focus_for(conn: sqlite3.Connection, *, figure_id: int | None = None,
+              name: str | None = None) -> tuple[Focus, list[int]]:
+    """Figur und Kapitel für einen gezielten Durchgang.
+    figure_id: die Figur mit ihren Namen; Kapitel, in denen ein Eigenname vorkommt, dazu die Kapitel ihrer
+    Bezeichnungen und ihrer Belege. name: frei eingegeben, auch für eine Person, die noch keine Figur ist; gehört
+    der Name schon zu einer Figur, zählen deren Eigennamen mit."""
+    if figure_id is None:
+        name = (name or "").strip()
+        if not _usable(name):
+            raise ValueError("Bitte einen Namen angeben")
+        row = conn.execute("SELECT figure_id FROM figure_alias WHERE alias_key = ? AND chapter_id IS NULL",
+                           (name_key(name),)).fetchone()
+        if row is None:
+            ids = [c["id"] for c in conn.execute("SELECT id, text FROM chapter ORDER BY ordinal")
+                   if _mentioned(c["text"], [name])]
+            return Focus(name), ids
+        figure_id = row[0]
+    fig = conn.execute("SELECT name FROM figure WHERE id = ?", (figure_id,)).fetchone()
+    if fig is None:
+        raise NotFound(f"figure {figure_id}")
+    aliases = conn.execute("SELECT alias, chapter_id FROM figure_alias WHERE figure_id = ? ORDER BY id",
+                           (figure_id,)).fetchall()
+    proper = [a["alias"] for a in aliases if a["chapter_id"] is None]
+    names = list(dict.fromkeys([fig["name"], *proper, *(name and [name] or [])]))
+    chosen = {a["chapter_id"] for a in aliases if a["chapter_id"] is not None}
+    chosen |= {r[0] for r in conn.execute(
+        "SELECT e.chapter_id FROM evidence e LEFT JOIN relation r ON r.id = e.relation_id "
+        "WHERE e.figure_id = ? OR r.from_id = ? OR r.to_id = ?", (figure_id, figure_id, figure_id))}
+    ids = [c["id"] for c in conn.execute("SELECT id, text FROM chapter ORDER BY ordinal")
+           if c["id"] in chosen or _mentioned(c["text"], [n for n in names if not is_descriptor(n)])]
+    others = tuple(a["alias"] for a in aliases if name_key(a["alias"]) != name_key(fig["name"]))
+    return Focus(fig["name"], others), ids
 
 
 # --- Entscheidungen des Autors ----------------------------------------------------------------

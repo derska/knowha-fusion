@@ -149,14 +149,31 @@ def bible_overview(request: Request, conn: Conn) -> dict[str, Any]:
 
 
 @router.post("/bible/run")
-def bible_run(request: Request, conn: Conn, chapter_id: int | None = None, everything: bool = False) -> dict[str, Any]:
+def bible_run(
+    request: Request, conn: Conn, chapter_id: int | None = None, everything: bool = False,
+    figure_id: int | None = None, name: Annotated[str | None, Query(max_length=100)] = None,
+) -> dict[str, Any]:
     """Lauf starten: ohne Angabe die Kapitel, die neu oder geändert sind (oder mit Fehler endeten);
-    chapter_id liest genau dieses Kapitel neu, everything=true alle."""
+    chapter_id liest genau dieses Kapitel neu, everything=true alle.
+    figure_id oder name: gezielter Durchgang für diese Figur in den Kapiteln, in denen sie vorkommt (mit chapter_id
+    nur in diesem Kapitel). Er ergänzt nur und ändert den Lesestand nicht."""
     if not request.app.state.settings.llm_model:
         raise HTTPException(status_code=409, detail="Kein Sprachmodell eingestellt (LLM_MODEL fehlt)")
-    if chapter_id is not None:
-        if not conn.execute("SELECT 1 FROM chapter WHERE id = ?", (chapter_id,)).fetchone():
-            raise HTTPException(status_code=404, detail="Kapitel nicht gefunden")
+    if chapter_id is not None and not conn.execute("SELECT 1 FROM chapter WHERE id = ?", (chapter_id,)).fetchone():
+        raise HTTPException(status_code=404, detail="Kapitel nicht gefunden")
+    focus = None
+    if figure_id is not None or (name and name.strip()):
+        try:
+            focus, ids = bible.focus_for(conn, figure_id=figure_id, name=name)
+        except bible.NotFound:
+            raise HTTPException(status_code=404, detail="Figur nicht gefunden") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        if chapter_id is not None:
+            ids = [chapter_id]
+        elif not ids:
+            raise HTTPException(status_code=409, detail=f"„{focus.name}“ kommt in keinem Kapitel vor")
+    elif chapter_id is not None:
         ids = [chapter_id]
     elif everything:
         ids = [r[0] for r in conn.execute("SELECT id FROM chapter ORDER BY ordinal")]
@@ -164,7 +181,7 @@ def bible_run(request: Request, conn: Conn, chapter_id: int | None = None, every
         ids = [r["id"] for r in bible.chapters_to_read(conn)]
     if not ids:
         raise HTTPException(status_code=409, detail="Alle Kapitel sind gelesen, nichts zu tun")
-    if not _job(request).start(ids):
+    if not _job(request).start(ids, focus):
         raise HTTPException(status_code=409, detail="Es läuft schon ein Lesedurchgang")
     return _job(request).snapshot()
 
