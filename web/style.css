@@ -761,3 +761,21 @@ h3 {
   font-size: 0.875rem;
   color: var(--muted);
 }
+
+.hint.small {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.chapter-filter {
+  gap: 0.5rem;
+}
+
+.chapter-filter .field {
+  max-width: 18rem;
+}
+
+.small-text {
+  font-size: 0.85rem;
+}

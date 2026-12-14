@@ -177,8 +177,9 @@ def bible_stop(request: Request) -> dict[str, Any]:
 
 
 @router.get("/figures")
-def figures(conn: Conn, status: Literal["open", "all", "proposed", "confirmed", "rejected"] = "open") -> list[dict]:
-    return bible.figure_list(conn, status)
+def figures(conn: Conn, status: Literal["open", "all", "proposed", "confirmed", "rejected"] = "open",
+            chapter_id: int | None = None) -> list[dict]:
+    return bible.figure_list(conn, status, chapter_id)
 
 
 @router.get("/figures/{figure_id}")
@@ -219,6 +220,43 @@ def change_relation(conn: Conn, relation_id: int, change: RelationChange) -> dic
         raise HTTPException(status_code=422, detail=str(exc)) from None
     row = conn.execute("SELECT id, from_id, to_id, kind, status FROM relation WHERE id = ?", (new_id,)).fetchone()
     return dict(row)
+
+
+class NewRelation(BaseModel):
+    from_id: int
+    to_id: int
+    kind: str = Field(max_length=100)
+    chapter_id: int | None = None
+    time: Literal["besteht", "frueher", "beginnt", "endet"] | None = None
+
+
+@router.post("/relations")
+def create_relation(conn: Conn, new: NewRelation) -> dict[str, Any]:
+    """Beziehung von Hand eintragen (gilt als bestätigt, braucht keinen Beleg)."""
+    try:
+        relation_id = bible.create_relation(conn, new.from_id, new.to_id, new.kind, chapter_id=new.chapter_id,
+                                            time=new.time)
+    except bible.NotFound as exc:
+        raise HTTPException(status_code=404, detail=f"Nicht gefunden ({exc})") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    row = conn.execute("SELECT id, from_id, to_id, kind, status, origin FROM relation WHERE id = ?",
+                       (relation_id,)).fetchone()
+    return dict(row)
+
+
+class TimeChange(BaseModel):
+    time: Literal["besteht", "frueher", "beginnt", "endet"] | None
+
+
+@router.put("/relations/{relation_id}/times/{chapter_id}")
+def set_relation_time(conn: Conn, relation_id: int, chapter_id: int, change: TimeChange) -> dict[str, Any]:
+    """Zeit der Beziehung in einem Kapitel festlegen; time null hebt die Festlegung auf (dann gilt das Modell)."""
+    try:
+        bible.set_relation_time(conn, relation_id, chapter_id, change.time)
+    except bible.NotFound as exc:
+        raise HTTPException(status_code=404, detail=f"Nicht gefunden ({exc})") from None
+    return {"relation_id": relation_id, "chapter_id": chapter_id, "time": change.time}
 
 
 @router.post("/figures/{figure_id}/merge")

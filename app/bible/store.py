@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from app.bible.extract import PROMPT_VERSION, Extraction
+from app.bible.extract import PROMPT_VERSION, TIMES, Extraction
 from app.bible.quotes import is_descriptor, locate, name_key
 from app.search.passages import chapter_paragraphs
 
@@ -212,6 +212,67 @@ def set_status(conn: sqlite3.Connection, table: str, item_id: int, status: str) 
             raise NotFound(f"{table} {item_id}")
 
 
+def _move_times(conn: sqlite3.Connection, source: int, target: int) -> None:
+    """Festgelegte Zeiten beim Zusammenlegen mitnehmen; hat das Ziel für ein Kapitel schon eine, gilt die des Ziels."""
+    conn.execute("UPDATE OR IGNORE relation_time SET relation_id = ? WHERE relation_id = ?", (target, source))
+
+
+def set_relation_time(conn: sqlite3.Connection, relation_id: int, chapter_id: int, time: str | None) -> None:
+    """Zeit einer Beziehung für ein Kapitel festlegen (None: Festlegung aufheben, dann gilt wieder das Modell).
+    Festlegen ist eine Entscheidung des Autors: eine vorgeschlagene Beziehung gilt danach als bestätigt."""
+    if time is not None and time not in TIMES:
+        raise ValueError(f"unbekannte Zeit: {time}")
+    with _transaction(conn):
+        if not conn.execute("SELECT 1 FROM relation WHERE id = ?", (relation_id,)).fetchone():
+            raise NotFound(f"relation {relation_id}")
+        if not conn.execute("SELECT 1 FROM chapter WHERE id = ?", (chapter_id,)).fetchone():
+            raise NotFound(f"chapter {chapter_id}")
+        if time is None:
+            conn.execute("DELETE FROM relation_time WHERE relation_id = ? AND chapter_id = ?", (relation_id, chapter_id))
+            return
+        conn.execute("INSERT INTO relation_time (relation_id, chapter_id, time_aspect) VALUES (?, ?, ?) "
+                     "ON CONFLICT (relation_id, chapter_id) DO UPDATE SET time_aspect = excluded.time_aspect, "
+                     "set_at = excluded.set_at", (relation_id, chapter_id, time))
+        conn.execute("UPDATE relation SET status = 'confirmed', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') "
+                     "WHERE id = ? AND status = 'proposed'", (relation_id,))
+
+
+def create_relation(conn: sqlite3.Connection, from_id: int, to_id: int, kind: str, *,
+                    chapter_id: int | None = None, time: str | None = None) -> int:
+    """Beziehung von Hand eintragen. Sie gilt als bestätigt und braucht keinen Beleg. Mit Kapitel wird zugleich die
+    Zeit dort festgelegt (ohne Angabe „besteht“). Gibt es die Beziehung schon, wird sie bestätigt statt verdoppelt."""
+    kind = (kind or "").strip()
+    if not name_key(kind):
+        raise ValueError("Die Art der Beziehung fehlt")
+    if from_id == to_id:
+        raise ValueError("Eine Beziehung braucht zwei verschiedene Figuren")
+    if time is not None and time not in TIMES:
+        raise ValueError(f"unbekannte Zeit: {time}")
+    if time is not None and chapter_id is None:
+        raise ValueError("Eine Zeit gilt für ein Kapitel; bitte das Kapitel wählen")
+    with _transaction(conn):
+        for fid in {from_id, to_id}:
+            if not conn.execute("SELECT 1 FROM figure WHERE id = ?", (fid,)).fetchone():
+                raise NotFound(f"figure {fid}")
+        if chapter_id is not None and not conn.execute("SELECT 1 FROM chapter WHERE id = ?", (chapter_id,)).fetchone():
+            raise NotFound(f"chapter {chapter_id}")
+        row = conn.execute("SELECT id FROM relation WHERE from_id = ? AND to_id = ? AND kind_key = ?",
+                           (from_id, to_id, name_key(kind))).fetchone()
+        if row:
+            relation_id = row["id"]
+            conn.execute("UPDATE relation SET status = 'confirmed', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') "
+                         "WHERE id = ?", (relation_id,))
+        else:
+            relation_id = conn.execute(
+                "INSERT INTO relation (from_id, to_id, kind, kind_key, status, origin) "
+                "VALUES (?, ?, ?, ?, 'confirmed', 'autor')", (from_id, to_id, kind, name_key(kind))).lastrowid
+        if chapter_id is not None:
+            conn.execute("INSERT INTO relation_time (relation_id, chapter_id, time_aspect) VALUES (?, ?, ?) "
+                         "ON CONFLICT (relation_id, chapter_id) DO UPDATE SET time_aspect = excluded.time_aspect, "
+                         "set_at = excluded.set_at", (relation_id, chapter_id, time or "besteht"))
+        return relation_id
+
+
 def update_relation(conn: sqlite3.Connection, relation_id: int, *, from_id: int | None = None,
                     to_id: int | None = None, kind: str | None = None, status: str | None = None) -> int:
     """Beziehung korrigieren: andere Figur auf einer Seite, andere Art, anderer Status. Eine inhaltliche Änderung ist
@@ -240,6 +301,7 @@ def update_relation(conn: sqlite3.Connection, relation_id: int, *, from_id: int 
                             (new_from, new_to, name_key(new_kind), relation_id)).fetchone()
         if twin:
             conn.execute("UPDATE evidence SET relation_id = ? WHERE relation_id = ?", (twin["id"], relation_id))
+            _move_times(conn, relation_id, twin["id"])
             conn.execute("DELETE FROM relation WHERE id = ?", (relation_id,))
             relation_id = twin["id"]
         conn.execute("UPDATE relation SET from_id = ?, to_id = ?, kind = ?, kind_key = ?, status = ?, "
@@ -295,6 +357,7 @@ def merge_figures(conn: sqlite3.Connection, source_id: int, target_id: int) -> N
                 conn.execute("UPDATE relation SET from_id = ?, to_id = ? WHERE id = ?", (new_from, new_to, rel["id"]))
                 continue
             conn.execute("UPDATE evidence SET relation_id = ? WHERE relation_id = ?", (twin["id"], rel["id"]))
+            _move_times(conn, rel["id"], twin["id"])
             if twin["status"] == "proposed" and rel["status"] != "proposed":
                 conn.execute("UPDATE relation SET status = ? WHERE id = ?", (rel["status"], twin["id"]))
             conn.execute("DELETE FROM relation WHERE id = ?", (rel["id"],))
@@ -304,9 +367,18 @@ def merge_figures(conn: sqlite3.Connection, source_id: int, target_id: int) -> N
 
 # --- Abfragen für die Oberfläche --------------------------------------------------------------
 
-def figure_list(conn: sqlite3.Connection, status: str = "open") -> list[dict[str, Any]]:
-    """status: open (vorgeschlagen und bestätigt), all oder ein einzelner Status. Häufige Figuren zuerst."""
+def figure_list(conn: sqlite3.Connection, status: str = "open", chapter_id: int | None = None) -> list[dict[str, Any]]:
+    """status: open (vorgeschlagen und bestätigt), all oder ein einzelner Status. Häufige Figuren zuerst.
+    chapter_id: nur Figuren, die in diesem Kapitel vorkommen: mit eigenem Beleg, über eine dort belegte Beziehung
+    oder über eine dort festgelegte Zeit einer Beziehung."""
     where, args = {"open": ("f.status <> 'rejected'", ()), "all": ("1", ())}.get(status, ("f.status = ?", (status,)))
+    if chapter_id is not None:
+        where += (" AND (EXISTS (SELECT 1 FROM evidence e WHERE e.figure_id = f.id AND e.chapter_id = ?)"
+                  " OR EXISTS (SELECT 1 FROM evidence e JOIN relation r ON r.id = e.relation_id"
+                  "            WHERE e.chapter_id = ? AND (r.from_id = f.id OR r.to_id = f.id))"
+                  " OR EXISTS (SELECT 1 FROM relation_time t JOIN relation r ON r.id = t.relation_id"
+                  "            WHERE t.chapter_id = ? AND (r.from_id = f.id OR r.to_id = f.id)))")
+        args = (*args, chapter_id, chapter_id, chapter_id)
     rows = conn.execute(
         "SELECT f.id, f.name, f.status, f.description, "
         "(SELECT count(*) FROM evidence e WHERE e.figure_id = f.id) AS evidence, "
@@ -337,12 +409,20 @@ def _evidence_rows(conn: sqlite3.Connection, column: str, item_id: int) -> list[
         "ORDER BY c.ordinal, e.paragraph", (item_id,))]
 
 
-def timeline(evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Verlauf einer Beziehung: je Kapitel die belegten Zeiten, in Reihenfolge des Buchs."""
-    seen: dict[tuple[int, str], None] = {}
+def timeline(evidence: list[dict[str, Any]], fixed: list[sqlite3.Row] = ()) -> list[dict[str, Any]]:
+    """Verlauf einer Beziehung in Reihenfolge des Buchs: je Kapitel die Zeit, die der Autor festgelegt hat (by
+    „autor“), sonst die Zeiten aus den Belegen des Modells (by „modell“)."""
+    by_author = {r["chapter_id"]: r for r in fixed}
+    entries: dict[tuple[int, str], dict[str, Any]] = {}
     for e in evidence:  # schon nach Kapitel und Absatz sortiert
-        seen.setdefault((e["chapter_ordinal"], e["time"] or "besteht"), None)
-    return [{"chapter_ordinal": ordinal, "time": time} for ordinal, time in seen]
+        if e["chapter_id"] not in by_author:
+            key = (e["chapter_ordinal"], e["time"] or "besteht")
+            entries.setdefault(key, {"chapter_id": e["chapter_id"], "chapter_ordinal": e["chapter_ordinal"],
+                                     "time": key[1], "by": "modell"})
+    for r in fixed:
+        entries[(r["ordinal"], r["time_aspect"])] = {"chapter_id": r["chapter_id"], "chapter_ordinal": r["ordinal"],
+                                                     "time": r["time_aspect"], "by": "autor"}
+    return sorted(entries.values(), key=lambda t: t["chapter_ordinal"])
 
 
 def figure_detail(conn: sqlite3.Connection, figure_id: int) -> dict[str, Any]:
@@ -351,16 +431,18 @@ def figure_detail(conn: sqlite3.Connection, figure_id: int) -> dict[str, Any]:
         raise NotFound(f"figure {figure_id}")
     relations = []
     for r in conn.execute(
-            "SELECT r.id, r.kind, r.status, r.from_id, r.to_id, o.id AS other_id, o.name AS other_name, "
+            "SELECT r.id, r.kind, r.status, r.origin, r.from_id, r.to_id, o.id AS other_id, o.name AS other_name, "
             "o.status AS other_status FROM relation r "
             "JOIN figure o ON o.id = CASE WHEN r.from_id = ? THEN r.to_id ELSE r.from_id END "
             "WHERE r.from_id = ? OR r.to_id = ? ORDER BY o.name, r.kind", (figure_id, figure_id, figure_id)):
         relations.append({
-            "id": r["id"], "kind": r["kind"], "status": r["status"],
+            "id": r["id"], "kind": r["kind"], "status": r["status"], "origin": r["origin"],
             "direction": "out" if r["from_id"] == figure_id else "in",
             "other": {"id": r["other_id"], "name": r["other_name"], "status": r["other_status"]},
             "evidence": (evidence := _evidence_rows(conn, "relation_id", r["id"])),
-            "timeline": timeline(evidence),
+            "timeline": timeline(evidence, conn.execute(
+                "SELECT t.chapter_id, c.ordinal, t.time_aspect FROM relation_time t "
+                "JOIN chapter c ON c.id = t.chapter_id WHERE t.relation_id = ?", (r["id"],)).fetchall()),
         })
     return {**dict(row), "aliases": _aliases(conn, figure_id).get(figure_id, []),
             "evidence": _evidence_rows(conn, "figure_id", figure_id), "relations": relations}

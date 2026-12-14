@@ -540,3 +540,132 @@ def test_migration_marks_existing_relation_evidence_as_current(tmp_path):
     assert dict(c.execute("SELECT figure_id IS NULL, time_aspect FROM evidence").fetchall()) == {
         1: "besteht", 0: None}
     c.close()
+
+
+# --- Zeit vom Autor festgelegt ---------------------------------------------------------------
+
+def diener(conn):
+    return conn.execute("SELECT id, status FROM relation WHERE kind = 'Diener'").fetchone()
+
+
+def course(conn):
+    (relation,) = store.figure_detail(conn, figure_id(conn, "Jonte"))["relations"]
+    return [(t["chapter_ordinal"], t["time"], t["by"]) for t in relation["timeline"]]
+
+
+def test_author_time_overrides_model_confirms_and_survives_rereading(conn):
+    read(conn, FakeModel(DIENER))
+    chapters = [r[0] for r in conn.execute("SELECT id FROM chapter ORDER BY ordinal")]
+    rel_id = diener(conn)["id"]
+    store.set_relation_time(conn, rel_id, chapters[1], "besteht")  # Kap. 2: nicht beendet
+    assert course(conn) == [(1, "beginnt", "modell"), (2, "besteht", "autor"), (3, "frueher", "modell")]
+    assert diener(conn)["status"] == "confirmed"
+    read(conn, FakeModel(DIENER))
+    assert course(conn) == [(1, "beginnt", "modell"), (2, "besteht", "autor"), (3, "frueher", "modell")]
+    store.set_relation_time(conn, rel_id, chapters[1], None)  # zurück zum Modell
+    assert course(conn)[1:3] == [(2, "besteht", "modell"), (2, "endet", "modell")]
+
+
+def test_author_time_for_chapter_without_evidence(conn):
+    read(conn, FakeModel({K1: DIENER[K1]}))
+    chapters = [r[0] for r in conn.execute("SELECT id FROM chapter ORDER BY ordinal")]
+    store.set_relation_time(conn, diener(conn)["id"], chapters[2], "endet")
+    assert course(conn) == [(1, "beginnt", "modell"), (3, "endet", "autor")]
+    with pytest.raises(ValueError):
+        store.set_relation_time(conn, diener(conn)["id"], chapters[2], "irgendwann")
+    with pytest.raises(store.NotFound):
+        store.set_relation_time(conn, diener(conn)["id"], 9999, "endet")
+
+
+def test_author_times_move_when_relations_are_combined(conn):
+    read(conn, FakeModel(DIENER))
+    chapters = [r[0] for r in conn.execute("SELECT id FROM chapter ORDER BY ordinal")]
+    jonte, ilka = figure_id(conn, "Jonte"), figure_id(conn, "Ilka")
+    other = store._relation(conn, jonte, ilka, "Knecht")
+    conn.commit()
+    store.set_relation_time(conn, other, chapters[2], "endet")
+    store.update_relation(conn, other, kind="Diener")  # Knecht ist dasselbe wie Diener
+    assert (3, "endet", "autor") in course(conn)
+
+
+def test_api_set_relation_time(client):
+    run_and_wait(client)
+    jonte = next(f for f in client.get("/api/figures").json() if f["name"] == "Jonte Matthiesen")
+    rel_ = client.get(f"/api/figures/{jonte['id']}").json()["relations"][0]
+    chapter = client.get("/api/chapters").json()[0]["id"]
+    r = client.put(f"/api/relations/{rel_['id']}/times/{chapter}", json={"time": "frueher"})
+    assert r.status_code == 200
+    timeline = client.get(f"/api/figures/{jonte['id']}").json()["relations"][0]["timeline"]
+    assert {"chapter_id": chapter, "chapter_ordinal": 1, "time": "frueher", "by": "autor"} in timeline
+    assert client.put(f"/api/relations/{rel_['id']}/times/{chapter}", json={"time": "bald"}).status_code == 422
+    assert client.put(f"/api/relations/9999/times/{chapter}", json={"time": "endet"}).status_code == 404
+    assert client.put(f"/api/relations/{rel_['id']}/times/{chapter}", json={"time": None}).status_code == 200
+
+
+# --- Nach Kapitel filtern, Beziehungen von Hand ----------------------------------------------
+
+def chapter_ids(conn):
+    return [r[0] for r in conn.execute("SELECT id FROM chapter ORDER BY ordinal")]
+
+
+def test_figure_list_by_chapter(conn):
+    read(conn)
+    k1, k2, k3 = chapter_ids(conn)
+    assert sorted(f["name"] for f in store.figure_list(conn, chapter_id=k2)) == ["Ilka Brenner", "Jonte Matthiesen"]
+    in_k3 = sorted(f["name"] for f in store.figure_list(conn, chapter_id=k3))
+    assert in_k3 == ["Dr. Hansen", "Ilkas Onkel", "Jonte Matthiesen"]
+    # über eine festgelegte Zeit kommt eine Figur auch in einem Kapitel ohne Beleg vor
+    onkel = conn.execute("SELECT id FROM relation WHERE kind = 'Onkel'").fetchone()[0]
+    store.set_relation_time(conn, onkel, k2, "besteht")
+    assert "Der Onkel" in [f["name"] for f in store.figure_list(conn, chapter_id=k2)]
+    store.set_status(conn, "figure", figure_id(conn, "Dr. Hansen"), "rejected")
+    assert "Dr. Hansen" not in [f["name"] for f in store.figure_list(conn, chapter_id=k3)]
+
+
+def test_create_relation_by_hand(conn):
+    read(conn)
+    k1, k2, k3 = chapter_ids(conn)
+    hansen, ilka = figure_id(conn, "Dr. Hansen"), figure_id(conn, "Ilka")
+    rid = store.create_relation(conn, hansen, ilka, "Arzt", chapter_id=k3, time="beginnt")
+    rel_ = store.figure_detail(conn, hansen)["relations"][0]
+    assert (rel_["id"], rel_["kind"], rel_["status"], rel_["origin"], rel_["evidence"]) == (
+        rid, "Arzt", "confirmed", "autor", [])
+    assert [(t["chapter_ordinal"], t["time"], t["by"]) for t in rel_["timeline"]] == [(3, "beginnt", "autor")]
+    read(conn)  # erneutes Lesen lässt die Eintragung ohne Beleg stehen
+    assert store.figure_detail(conn, hansen)["relations"][0]["id"] == rid
+    # dieselbe Beziehung noch einmal: keine Doppelung, nur bestätigen
+    assert store.create_relation(conn, hansen, ilka, "arzt") == rid
+    onkel = conn.execute("SELECT * FROM relation WHERE kind = 'Onkel'").fetchone()
+    assert store.create_relation(conn, onkel["from_id"], onkel["to_id"], "Onkel") == onkel["id"]
+    assert conn.execute("SELECT status, origin FROM relation WHERE id = ?", (onkel["id"],)).fetchone()[:] == (
+        "confirmed", "modell")
+
+
+def test_create_relation_refuses_nonsense(conn):
+    read(conn)
+    a, b = figure_id(conn, "Ilka"), figure_id(conn, "Jonte")
+    for kwargs in [dict(kind=" "), dict(kind="X", time="besteht"), dict(kind="X", chapter_id=1, time="bald")]:
+        with pytest.raises(ValueError):
+            store.create_relation(conn, a, b, **kwargs)
+    with pytest.raises(ValueError):
+        store.create_relation(conn, a, a, "Freund")
+    with pytest.raises(store.NotFound):
+        store.create_relation(conn, a, 9999, "Freund")
+    with pytest.raises(store.NotFound):
+        store.create_relation(conn, a, b, "Freund", chapter_id=9999)
+
+
+def test_api_filter_and_create_relation(client):
+    run_and_wait(client)
+    chapters = client.get("/api/chapters").json()
+    names = [f["name"] for f in client.get("/api/figures", params={"chapter_id": chapters[1]["id"]}).json()]
+    assert sorted(names) == ["Ilka Brenner", "Jonte Matthiesen"]
+    figs = {f["name"]: f["id"] for f in client.get("/api/figures").json()}
+    r = client.post("/api/relations", json={"from_id": figs["Dr. Hansen"], "to_id": figs["Ilka Brenner"],
+                                            "kind": "Arzt", "chapter_id": chapters[2]["id"], "time": "endet"})
+    assert r.status_code == 200 and r.json()["origin"] == "autor" and r.json()["status"] == "confirmed"
+    bad = client.post("/api/relations", json={"from_id": figs["Dr. Hansen"], "to_id": figs["Dr. Hansen"],
+                                              "kind": "Arzt"})
+    assert bad.status_code == 422 and "zwei verschiedene" in bad.json()["detail"]
+    assert client.post("/api/relations", json={"from_id": 9999, "to_id": figs["Dr. Hansen"],
+                                                "kind": "Arzt"}).status_code == 404

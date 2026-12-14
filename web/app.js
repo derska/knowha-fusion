@@ -334,6 +334,10 @@ function setupImport() {
       status.textContent = `Übernommen: ${parts.join(", ")}.`;
       reset();
       chaptersReady = loadChapters();
+      chapterList = null;
+      chapterOptionsFilled = false;
+      $("bible-chapter").length = 1;   // Auswahllisten der Figuren-Ansicht neu füllen
+      $("figure-chapter").length = 1;
       loadStatus();
       loadImport();
     } catch (e) {
@@ -487,11 +491,16 @@ async function loadFigures() {
   const list = $("figure-list");
   const summary = $("figures-summary");
   const status = currentFigureFilter();
+  const chapterSelect = $("figure-chapter");
+  const params = new URLSearchParams({ status });
+  if (chapterSelect.value) params.set("chapter_id", chapterSelect.value);
+  const inChapter = chapterSelect.value ? ` in ${chapterSelect.selectedOptions[0].textContent}` : "";
   try {
-    const figs = await getJson(`api/figures?status=${encodeURIComponent(status)}`);
+    const figs = await getJson(`api/figures?${params}`);
     summary.className = "summary";
-    summary.textContent = figs.length ? `${de(figs.length)} Figuren, häufige zuerst`
-      : status === "open" ? "Noch keine Figuren. Lass die Kapitel oben lesen." : "Keine Figuren in dieser Auswahl.";
+    summary.textContent = figs.length ? `${de(figs.length)} Figuren${inChapter}, häufige zuerst`
+      : status === "open" && !inChapter ? "Noch keine Figuren. Lass die Kapitel oben lesen."
+      : "Keine Figuren in dieser Auswahl.";
     list.replaceChildren(...figs.map(figureItem));
   } catch (e) {
     warn(summary, `Figuren nicht lesbar: ${e.message}`);
@@ -610,6 +619,118 @@ function relationEditor(r, f, choices, msg, close) {
   return form;
 }
 
+// Kapitel für Auswahllisten, einmal geladen
+let chapterList = null;
+async function chapters() {
+  if (!chapterList) chapterList = await getJson("api/chapters");
+  return chapterList;
+}
+
+// Formular: Zeit der Beziehung in einem Kapitel festlegen. „wie gelesen“ hebt die Festlegung auf.
+async function timeEditor(r, f, msg, close) {
+  const form = el("form", null, "inline-form relation-edit");
+  const chapter = el("select", null, "field");
+  chapter.id = `time-${r.id}-kapitel`;
+  let list = [];
+  try { list = await chapters(); } catch (e) { /* leer */ }
+  const first = r.timeline[0]?.chapter_id;
+  chapter.append(...list.map((c) => {
+    const o = el("option", `Kap. ${c.ordinal}: ${c.title}`);
+    o.value = String(c.id);
+    if (c.id === first) o.selected = true;
+    return o;
+  }));
+  const time = el("select", null, "field");
+  time.id = `time-${r.id}-zeit`;
+  time.append(...[["", "wie gelesen (Modell)"], ...Object.entries(TIME_LABEL)].map(([v, t]) => {
+    const o = el("option", t);
+    o.value = v;
+    return o;
+  }));
+  // Vorbelegung: was für das gewählte Kapitel gerade gilt
+  const sync = () => {
+    const fixed = r.timeline.find((t) => t.chapter_id === Number(chapter.value) && t.by === "autor");
+    const read = r.timeline.find((t) => t.chapter_id === Number(chapter.value));
+    time.value = fixed ? fixed.time : read ? read.time : "besteht";
+  };
+  chapter.addEventListener("change", sync);
+  sync();
+  const lc = el("label", "Kapitel");
+  lc.htmlFor = chapter.id;
+  const lt = el("label", "Zeit");
+  lt.htmlFor = time.id;
+  const save = el("button", "Festlegen", "btn small");
+  save.type = "submit";
+  form.append(lc, chapter, lt, time, save, actionButton("Abbrechen", close),
+    el("span", "Festlegen bestätigt die Beziehung. Deine Festlegung gilt vor dem, was das Modell liest.", "hint small"));
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    figureAction(async () => {
+      await sendJson(`api/relations/${r.id}/times/${chapter.value}`, "PUT", { time: time.value || null });
+      return getJson(`api/figures/${f.id}`);
+    }, msg);
+  });
+  return form;
+}
+
+// Formular: Beziehung von Hand eintragen. Wahlweise mit Kapitel und Zeit; gilt sofort als bestätigt.
+async function newRelationForm(f, choices, msg, close) {
+  const form = el("form", null, "inline-form relation-edit");
+  const field = (label, node, suffix) => {
+    node.id = `neu-${f.id}-${suffix}`;
+    const l = el("label", label);
+    l.htmlFor = node.id;
+    return [l, node];
+  };
+  const from = el("select", null, "field");
+  from.append(...figureOptions(choices, f.id));
+  const kind = el("input", null, "field kind");
+  kind.required = true;
+  kind.maxLength = 100;
+  kind.placeholder = "z. B. Diener";
+  const to = el("select", null, "field");
+  to.append(...figureOptions(choices, choices.find((c) => c.id !== f.id)?.id));
+  const chapter = el("select", null, "field");
+  const none = el("option", "ohne Kapitel");
+  none.value = "";
+  chapter.append(none);
+  try {
+    chapter.append(...(await chapters()).map((c) => {
+      const o = el("option", `Kap. ${c.ordinal}: ${c.title}`);
+      o.value = String(c.id);
+      return o;
+    }));
+  } catch (e) { /* nur „ohne Kapitel“ */ }
+  const time = el("select", null, "field");
+  time.append(...Object.entries(TIME_LABEL).map(([v, t]) => {
+    const o = el("option", t);
+    o.value = v;
+    return o;
+  }));
+  const syncTime = () => { time.disabled = !chapter.value; };
+  chapter.addEventListener("change", syncTime);
+  syncTime();
+  const save = el("button", "Eintragen", "btn small");
+  save.type = "submit";
+  form.append(...field("Von", from, "von"), ...field("ist", kind, "art"), ...field("von/zu", to, "zu"),
+    ...field("Kapitel", chapter, "kapitel"), ...field("Zeit", time, "zeit"), save, actionButton("Abbrechen", close),
+    el("span", "Von Hand eingetragene Beziehungen gelten als bestätigt und brauchen keinen Beleg.", "hint small"));
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (from.value === to.value) {
+      warn(msg, "Eine Beziehung braucht zwei verschiedene Figuren.");
+      return;
+    }
+    const body = { from_id: Number(from.value), to_id: Number(to.value), kind: kind.value.trim() };
+    if (chapter.value) Object.assign(body, { chapter_id: Number(chapter.value), time: time.value });
+    figureAction(async () => {
+      await sendJson("api/relations", "POST", body);
+      return getJson(`api/figures/${f.id}`);
+    }, msg);
+  });
+  return form;
+}
+
 // Zählt Darstellungen der Detailansicht: Kommt eine ältere Antwort erst nach einer neueren an, wird sie verworfen
 let renderToken = 0;
 
@@ -696,7 +817,9 @@ async function renderFigure(f) {
     if (r.direction === "out") line.append(`${f.name} → `, other, ": ", kind);
     else line.append(other, ` → ${f.name}: `, kind);
     line.append(" ", badge(r.status));
-    const course = el("p", r.timeline.map((t) => `Kap. ${t.chapter_ordinal} ${TIME_LABEL[t.time] || t.time}`).join(" · "),
+    if (r.origin === "autor") line.append(" ", el("span", "von Hand", "muted small-text"));
+    const course = el("p", r.timeline.map((t) =>
+      `Kap. ${t.chapter_ordinal} ${TIME_LABEL[t.time] || t.time}${t.by === "autor" ? " (festgelegt)" : ""}`).join(" · "),
       "timeline");
     course.title = "Verlauf: wie die Beziehung in den Kapiteln steht";
     const act = el("span", null, "relation-actions");
@@ -714,6 +837,13 @@ async function renderFigure(f) {
       form.querySelector("select").focus();
     });
     act.append(editBtn);
+    const timeBtn = actionButton("Zeit festlegen", async () => {
+      const form = await timeEditor(r, f, msg, () => { form.remove(); timeBtn.hidden = false; });
+      timeBtn.hidden = true;
+      act.after(form);
+      form.querySelector("select").focus();
+    });
+    act.append(timeBtn);
     li.append(line);
     if (r.timeline.length) li.append(course);
     li.append(act);
@@ -725,6 +855,13 @@ async function renderFigure(f) {
     rels.append(li);
   }
   parts.push(rels);
+  const addBtn = actionButton("Beziehung eintragen", async () => {
+    const form = await newRelationForm(f, choices, msg, () => { form.remove(); addBtn.hidden = false; });
+    addBtn.hidden = true;
+    addBtn.after(form);
+    form.querySelector("input").focus();
+  });
+  parts.push(addBtn);
 
   parts.push(el("h3", `Belege (${de(f.evidence.length)})`));
   parts.push(f.evidence.length ? evidenceList(f.evidence)
@@ -740,10 +877,24 @@ function setupFigures() {
     loadBible();
   });
   $("figure-filter").addEventListener("change", loadFigures);
+  $("figure-chapter").addEventListener("change", loadFigures);
+}
+
+async function fillChapterFilter() {
+  const select = $("figure-chapter");
+  if (select.options.length > 1) return;
+  try {
+    select.append(...(await chapters()).map((c) => {
+      const o = el("option", `Kap. ${c.ordinal}: ${c.title}`);
+      o.value = String(c.id);
+      return o;
+    }));
+  } catch (e) { /* Filter bleibt bei „alle Kapitel“ */ }
 }
 
 function openFigures() {
   fillChapterOptions();
+  fillChapterFilter();
   loadBible();
   loadFigures();
 }
