@@ -276,6 +276,31 @@ def set_relation_time(conn: Conn, relation_id: int, chapter_id: int, change: Tim
     return {"relation_id": relation_id, "chapter_id": chapter_id, "time": change.time}
 
 
+class Split(BaseModel):
+    alias_ids: list[int] = []
+    chapter_ids: list[int] = []
+    relation_ids: list[int] = []
+    name: str | None = Field(default=None, max_length=200)
+    into: int | None = None
+
+
+@router.post("/figures/{figure_id}/split")
+def split_figure(conn: Conn, figure_id: int, split: Split) -> dict[str, Any]:
+    """Falsch Zusammengeführtes lösen: Gewähltes wandert in eine neue (name) oder bestehende Figur (into).
+    Antwort: die Zielfigur."""
+    try:
+        target = bible.split_figure(conn, figure_id, alias_ids=split.alias_ids, chapter_ids=split.chapter_ids,
+                                    relation_ids=split.relation_ids, name=split.name, into=split.into)
+        return bible.figure_detail(conn, target)
+    except bible.NotFound:
+        raise HTTPException(status_code=404, detail="Figur nicht gefunden") from None
+    except bible.NameTaken as exc:
+        raise HTTPException(status_code=409, detail=f"Der Name gehört schon zur Figur „{exc.figure_name}“. "
+                                                    "Name mit abtrennen oder einen anderen wählen.") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
 @router.post("/figures/{figure_id}/merge")
 def merge_figure(conn: Conn, figure_id: int, merge: Merge) -> dict[str, Any]:
     """figure_id geht in merge.into auf; Antwort ist die zusammengeführte Figur."""

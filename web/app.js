@@ -737,13 +737,123 @@ async function newRelationForm(f, choices, msg, close) {
   return form;
 }
 
+// Aufteilen: falsch Zusammengeführtes lösen. Gewählte Namen, Kapitel-Belege und Beziehungen wandern in eine
+// neue oder eine bestehende Figur.
+function splitSection(f, others, msg) {
+  const box = el("details", null, "tips split");
+  box.append(el("summary", "Aufteilen (falsch Zusammengeführtes lösen)"));
+  box.append(el("p", "Wähle, was nicht zu dieser Figur gehört. Es wandert in eine neue oder eine andere Figur. " +
+    "Abgetrennte Namen ordnet auch späteres Lesen der neuen Figur zu.", "hint"));
+  const form = el("form", null, "split-form");
+  let n = 0;
+  const group = (legend, items) => {
+    const fs = el("fieldset", null, "split-group");
+    fs.append(el("legend", legend));
+    if (!items.length) fs.append(el("p", "keine", "muted"));
+    for (const [value, label, kind] of items) {
+      const id = `split-${f.id}-${n++}`;
+      const box = el("input");
+      box.type = "checkbox";
+      box.id = id;
+      box.value = String(value);
+      box.dataset.kind = kind;
+      const l = el("label", label);
+      l.htmlFor = id;
+      const row = el("div", null, "check-row");
+      row.append(box, l);
+      fs.append(row);
+    }
+    return fs;
+  };
+  const names = f.names.map((a) => [a.id, a.chapter_ordinal ? `${a.alias} (nur Kap. ${a.chapter_ordinal})` : a.alias, "alias"]);
+  const byChapter = new Map();
+  for (const e of f.evidence) {
+    if (!byChapter.has(e.chapter_id)) byChapter.set(e.chapter_id, []);
+    byChapter.get(e.chapter_id).push(e);
+  }
+  const chapters = [...byChapter.values()].map((list) => {
+    const e = list[0];
+    const quote = e.quote.length > 70 ? `${e.quote.slice(0, 70)} …` : e.quote;
+    const count = list.length === 1 ? "1 Beleg" : `${list.length} Belege`;
+    return [e.chapter_id, `Kap. ${e.chapter_ordinal} ${e.chapter_title} (${count}): „${quote}“`, "chapter"];
+  });
+  const relations = f.relations.map((r) => [r.id, r.direction === "out" ? `${f.name} → ${r.other.name}: ${r.kind}`
+    : `${r.other.name} → ${f.name}: ${r.kind}`, "relation"]);
+  form.append(group("Namen", names), group("Belege nach Kapitel", chapters), group("Beziehungen", relations));
+
+  const target = el("fieldset", null, "split-group");
+  target.append(el("legend", "Wohin"));
+  const radio = (value, label, checked) => {
+    const r = el("input");
+    r.type = "radio";
+    r.name = `split-target-${f.id}`;
+    r.value = value;
+    r.checked = checked;
+    r.id = `split-${f.id}-ziel-${value}`;
+    const l = el("label", label);
+    l.htmlFor = r.id;
+    return [r, l];
+  };
+  const [newRadio, newLabel] = radio("new", "neue Figur namens", true);
+  const nameInput = el("input", null, "field");
+  nameInput.maxLength = 200;
+  nameInput.setAttribute("aria-label", "Name der neuen Figur");
+  const [oldRadio, oldLabel] = radio("existing", "zu bestehender Figur", false);
+  const select = el("select", null, "field");
+  select.setAttribute("aria-label", "Bestehende Figur");
+  select.append(...figureOptions(others));
+  nameInput.addEventListener("focus", () => { newRadio.checked = true; });
+  select.addEventListener("focus", () => { oldRadio.checked = true; });
+  const r1 = el("div", null, "check-row");
+  r1.append(newRadio, newLabel, nameInput);
+  const r2 = el("div", null, "check-row");
+  r2.append(oldRadio, oldLabel, select);
+  target.append(r1, r2);
+  const submit = el("button", "Abtrennen", "btn secondary small");
+  submit.type = "submit";
+  form.append(target, submit);
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const chosen = (kind) => [...form.querySelectorAll(`input[type=checkbox][data-kind=${kind}]:checked`)]
+      .map((c) => Number(c.value));
+    const body = { alias_ids: chosen("alias"), chapter_ids: chosen("chapter"), relation_ids: chosen("relation") };
+    if (!body.alias_ids.length && !body.chapter_ids.length && !body.relation_ids.length) {
+      warn(msg, "Nichts ausgewählt: bitte Namen, Kapitel oder Beziehungen ankreuzen.");
+      return;
+    }
+    let where;
+    if (newRadio.checked) {
+      body.name = nameInput.value.trim();
+      if (!body.name) { warn(msg, "Bitte einen Namen für die neue Figur eingeben."); return; }
+      where = `die neue Figur „${body.name}“`;
+    } else {
+      body.into = Number(select.value);
+      where = `„${select.selectedOptions[0]?.textContent}“`;
+    }
+    const count = body.alias_ids.length + body.chapter_ids.length + body.relation_ids.length;
+    if (!confirm(`${count} Auswahl(en) von „${f.name}“ nach ${where} verschieben?`)) return;
+    try {
+      const target = await sendJson(`api/figures/${f.id}/split`, "POST", body);
+      selectedFigure = target.id;
+      await renderFigure(target, `Von „${f.name}“ abgetrennt. „${f.name}“ findest du weiter in der Liste.`);
+      loadFigures();
+      fillPersonList();
+    } catch (e) {
+      warn(msg, e.message);
+    }
+  });
+  box.append(form);
+  return box;
+}
+
 // Zählt Darstellungen der Detailansicht: Kommt eine ältere Antwort erst nach einer neueren an, wird sie verworfen
 let renderToken = 0;
 
-async function renderFigure(f) {
+async function renderFigure(f, notice) {
   const token = ++renderToken;
   const box = $("figure-detail");
-  const msg = el("p", null, "summary");
+  const msg = el("p", notice || null, "summary");
   msg.setAttribute("aria-live", "polite");
 
   const head = el("div", null, "figure-head");
@@ -821,6 +931,7 @@ async function renderFigure(f) {
   edit.append(rename, el("p", "Zusammenführen: Namen, Belege und Beziehungen wandern zur gewählten Figur.", "hint"),
     merge);
   parts.push(edit);
+  parts.push(splitSection(f, others, msg));
 
   parts.push(el("h3", `Beziehungen (${de(f.relations.length)})`));
   if (!f.relations.length) parts.push(el("p", "Keine.", "muted"));

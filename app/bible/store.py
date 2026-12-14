@@ -385,6 +385,76 @@ def rename_figure(conn: sqlite3.Connection, figure_id: int, name: str) -> None:
                      (figure_id, name, name_key(name)))
 
 
+def _repoint_relation(conn: sqlite3.Connection, rel: sqlite3.Row, source_id: int, target_id: int) -> None:
+    """Beziehung von source auf target umhängen. Würde sie target mit sich selbst verbinden, entfällt sie. Gibt es
+    sie bei target schon, werden Belege und festgelegte Zeiten zusammengelegt; bestätigt schlägt vorgeschlagen."""
+    new_from = target_id if rel["from_id"] == source_id else rel["from_id"]
+    new_to = target_id if rel["to_id"] == source_id else rel["to_id"]
+    if new_from == new_to:
+        conn.execute("DELETE FROM relation WHERE id = ?", (rel["id"],))
+        return
+    twin = conn.execute("SELECT id, status FROM relation WHERE from_id = ? AND to_id = ? AND kind_key = ? AND id <> ?",
+                        (new_from, new_to, rel["kind_key"], rel["id"])).fetchone()
+    if twin is None:
+        conn.execute("UPDATE relation SET from_id = ?, to_id = ? WHERE id = ?", (new_from, new_to, rel["id"]))
+        return
+    conn.execute("UPDATE evidence SET relation_id = ? WHERE relation_id = ?", (twin["id"], rel["id"]))
+    _move_times(conn, rel["id"], twin["id"])
+    if twin["status"] == "proposed" and rel["status"] != "proposed":
+        conn.execute("UPDATE relation SET status = ? WHERE id = ?", (rel["status"], twin["id"]))
+    conn.execute("DELETE FROM relation WHERE id = ?", (rel["id"],))
+
+
+def split_figure(conn: sqlite3.Connection, figure_id: int, *, alias_ids: list[int] = (), chapter_ids: list[int] = (),
+                 relation_ids: list[int] = (), name: str | None = None, into: int | None = None) -> int:
+    """Falsch Zusammengeführtes lösen: gewählte Namen, die Belege der gewählten Kapitel und gewählte Beziehungen
+    wandern in eine neue Figur (name) oder eine bestehende (into). Die neue Figur gilt als bestätigt, weil der Autor
+    sie angelegt hat. Weil die Namen mitwandern, ordnet späteres Lesen sie der richtigen Figur zu.
+    Der Hauptname bleibt bei der Figur (zum Ändern: umbenennen). Liefert die Nummer der Zielfigur."""
+    if not (alias_ids or chapter_ids or relation_ids):
+        raise ValueError("Nichts ausgewählt: bitte Namen, Kapitel oder Beziehungen wählen")
+    if (into is None) == (not (name or "").strip()):
+        raise ValueError("Bitte entweder einen Namen für die neue Figur oder eine bestehende Figur wählen")
+    with _transaction(conn):
+        source = conn.execute("SELECT * FROM figure WHERE id = ?", (figure_id,)).fetchone()
+        if source is None:
+            raise NotFound(f"figure {figure_id}")
+        if into is not None:
+            if into == figure_id:
+                raise ValueError("Ziel und Ausgangsfigur sind dieselbe")
+            if not conn.execute("SELECT 1 FROM figure WHERE id = ?", (into,)).fetchone():
+                raise NotFound(f"figure {into}")
+            target = into
+        else:
+            name = name.strip()
+            if not _usable(name):
+                raise ValueError("Kein brauchbarer Name")
+            target = conn.execute("INSERT INTO figure (name, status) VALUES (?, 'confirmed')", (name,)).lastrowid
+        main_key = name_key(source["name"])
+        for alias_id in alias_ids:
+            conn.execute("UPDATE figure_alias SET figure_id = ? WHERE id = ? AND figure_id = ? AND alias_key <> ?",
+                         (target, alias_id, figure_id, main_key))
+        if into is None:
+            other = conn.execute("SELECT f.name FROM figure_alias a JOIN figure f ON f.id = a.figure_id "
+                                 "WHERE a.alias_key = ? AND a.chapter_id IS NULL AND f.id <> ?",
+                                 (name_key(name), target)).fetchone()
+            if other:
+                raise NameTaken(figure_id if other["name"] == source["name"] else 0, other["name"])
+            conn.execute("INSERT OR IGNORE INTO figure_alias (figure_id, alias, alias_key) VALUES (?, ?, ?)",
+                         (target, name, name_key(name)))
+        for chapter_id in chapter_ids:
+            conn.execute("UPDATE evidence SET figure_id = ? WHERE figure_id = ? AND chapter_id = ?",
+                         (target, figure_id, chapter_id))
+        for relation_id in relation_ids:
+            rel = conn.execute("SELECT * FROM relation WHERE id = ? AND (from_id = ? OR to_id = ?)",
+                               (relation_id, figure_id, figure_id)).fetchone()
+            if rel is not None:
+                _repoint_relation(conn, rel, figure_id, target)
+        for fid in (figure_id, target):
+            conn.execute("UPDATE figure SET updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?", (fid,))
+        return target
+
+
 def merge_figures(conn: sqlite3.Connection, source_id: int, target_id: int) -> None:
     """source in target aufgehen lassen: Namen, Belege und Beziehungen wandern mit, source verschwindet.
     Gibt es eine Beziehung danach doppelt, werden ihre Belege zusammengelegt; bestätigt schlägt vorgeschlagen."""
@@ -400,21 +470,7 @@ def merge_figures(conn: sqlite3.Connection, source_id: int, target_id: int) -> N
             conn.execute("UPDATE figure SET description = ? WHERE id = ?", (rows[source_id]["description"], target_id))
         for rel in conn.execute("SELECT * FROM relation WHERE from_id = ? OR to_id = ?",
                                 (source_id, source_id)).fetchall():
-            new_from = target_id if rel["from_id"] == source_id else rel["from_id"]
-            new_to = target_id if rel["to_id"] == source_id else rel["to_id"]
-            if new_from == new_to:
-                conn.execute("DELETE FROM relation WHERE id = ?", (rel["id"],))
-                continue
-            twin = conn.execute("SELECT id, status FROM relation WHERE from_id = ? AND to_id = ? AND kind_key = ?",
-                                (new_from, new_to, rel["kind_key"])).fetchone()
-            if twin is None:
-                conn.execute("UPDATE relation SET from_id = ?, to_id = ? WHERE id = ?", (new_from, new_to, rel["id"]))
-                continue
-            conn.execute("UPDATE evidence SET relation_id = ? WHERE relation_id = ?", (twin["id"], rel["id"]))
-            _move_times(conn, rel["id"], twin["id"])
-            if twin["status"] == "proposed" and rel["status"] != "proposed":
-                conn.execute("UPDATE relation SET status = ? WHERE id = ?", (rel["status"], twin["id"]))
-            conn.execute("DELETE FROM relation WHERE id = ?", (rel["id"],))
+            _repoint_relation(conn, rel, source_id, target_id)
         conn.execute("DELETE FROM figure WHERE id = ?", (source_id,))
         conn.execute("UPDATE figure SET updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?", (target_id,))
 
@@ -498,5 +554,8 @@ def figure_detail(conn: sqlite3.Connection, figure_id: int) -> dict[str, Any]:
                 "SELECT t.chapter_id, c.ordinal, t.time_aspect FROM relation_time t "
                 "JOIN chapter c ON c.id = t.chapter_id WHERE t.relation_id = ?", (r["id"],)).fetchall()),
         })
-    return {**dict(row), "aliases": _aliases(conn, figure_id).get(figure_id, []),
+    names = [{"id": a["id"], "alias": a["alias"], "chapter_ordinal": a["ordinal"]} for a in conn.execute(
+        "SELECT a.id, a.alias, a.alias_key, c.ordinal FROM figure_alias a LEFT JOIN chapter c ON c.id = a.chapter_id "
+        "WHERE a.figure_id = ? ORDER BY a.id", (figure_id,)) if a["alias_key"] != name_key(row["name"])]
+    return {**dict(row), "aliases": _aliases(conn, figure_id).get(figure_id, []), "names": names,
             "evidence": _evidence_rows(conn, "figure_id", figure_id), "relations": relations}

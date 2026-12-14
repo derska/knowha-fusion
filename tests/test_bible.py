@@ -745,3 +745,77 @@ def test_api_focus_run(client):
     client.app_.state.bible_job.wait(10)
     assert client.post("/api/bible/run", params={"name": "Okke"}).status_code == 409
     assert client.post("/api/bible/run", params={"figure_id": 9999}).status_code == 404
+
+
+# --- Aufteilen: falsch Zusammengeführtes lösen -----------------------------------------------
+
+def wrongly_merged(conn):
+    """Der Onkel (Kap. 1) und Ilkas Onkel (Kap. 3) werden zusammengeführt, obwohl es zwei Figuren sind."""
+    read(conn)
+    store.merge_figures(conn, figure_id(conn, "Der Onkel"), figure_id(conn, "Ilkas Onkel"))
+    return figure_id(conn, "Ilkas Onkel")
+
+
+def test_split_undoes_a_wrong_merge(conn):
+    merged = wrongly_merged(conn)
+    detail = store.figure_detail(conn, merged)
+    der_onkel = next(n["id"] for n in detail["names"] if n["alias"] == "Der Onkel")
+    onkel_rel = next(r["id"] for r in detail["relations"] if r["kind"] == "Onkel")
+    k1 = chapter_ids(conn)[0]
+    new = store.split_figure(conn, merged, alias_ids=[der_onkel], chapter_ids=[k1], relation_ids=[onkel_rel],
+                             name="Onkel Hinnerk")
+    split_off = store.figure_detail(conn, new)
+    assert (split_off["name"], split_off["status"]) == ("Onkel Hinnerk", "confirmed")
+    assert split_off["aliases"] == ["Der Onkel"]
+    assert [e["chapter_ordinal"] for e in split_off["evidence"]] == [1]
+    assert [(r["kind"], r["other"]["name"]) for r in split_off["relations"]] == [("Onkel", "Ilka Brenner")]
+    rest = store.figure_detail(conn, merged)
+    assert [e["chapter_ordinal"] for e in rest["evidence"]] == [3]
+    assert [r["kind"] for r in rest["relations"]] == ["Schuldner"] and "Der Onkel" not in rest["aliases"]
+    # der Name wandert mit: erneutes Lesen von Kapitel 1 findet die abgetrennte Figur
+    read(conn, titles={K1})
+    assert figure_id(conn, "Der Onkel") == new
+    assert [e["chapter_ordinal"] for e in store.figure_detail(conn, new)["evidence"]] == [1]
+
+
+def test_split_into_existing_figure_and_combines_relations(conn):
+    merged = wrongly_merged(conn)
+    hansen = figure_id(conn, "Dr. Hansen")
+    store.create_relation(conn, hansen, figure_id(conn, "Ilka"), "Onkel")
+    onkel_rel = conn.execute("SELECT id FROM relation WHERE kind = 'Onkel' AND from_id = ?", (merged,)).fetchone()[0]
+    assert store.split_figure(conn, merged, relation_ids=[onkel_rel], into=hansen) == hansen
+    rels = store.figure_detail(conn, hansen)["relations"]
+    assert len(rels) == 1 and len(rels[0]["evidence"]) == 1  # zusammengelegt, Beleg mitgenommen
+
+
+def test_split_keeps_main_name_and_refuses_nonsense(conn):
+    merged = wrongly_merged(conn)
+    main_alias = conn.execute("SELECT id FROM figure_alias WHERE figure_id = ? AND alias = 'Ilkas Onkel'",
+                              (merged,)).fetchone()[0]
+    store.split_figure(conn, merged, alias_ids=[main_alias], chapter_ids=[chapter_ids(conn)[0]], name="Neu")
+    assert figure_id(conn, "Ilkas Onkel") == merged  # Hauptname bleibt
+    with pytest.raises(ValueError):
+        store.split_figure(conn, merged, name="X")  # nichts gewählt
+    with pytest.raises(ValueError):
+        store.split_figure(conn, merged, chapter_ids=[1])  # kein Ziel
+    with pytest.raises(ValueError):
+        store.split_figure(conn, merged, chapter_ids=[1], into=merged)
+    with pytest.raises(store.NameTaken):
+        store.split_figure(conn, merged, chapter_ids=[1], name="Jonte")
+    assert names(conn, "all").count("X") == 0
+
+
+def test_api_split(client):
+    run_and_wait(client)
+    figs = {f["name"]: f["id"] for f in client.get("/api/figures").json()}
+    client.post(f"/api/figures/{figs['Der Onkel']}/merge", json={"into": figs["Ilkas Onkel"]})
+    detail = client.get(f"/api/figures/{figs['Ilkas Onkel']}").json()
+    alias = next(n["id"] for n in detail["names"] if n["alias"] == "Der Onkel")
+    chapter = client.get("/api/chapters").json()[0]["id"]
+    r = client.post(f"/api/figures/{figs['Ilkas Onkel']}/split",
+                    json={"alias_ids": [alias], "chapter_ids": [chapter], "name": "Onkel Hinnerk"})
+    assert r.status_code == 200 and r.json()["name"] == "Onkel Hinnerk" and r.json()["aliases"] == ["Der Onkel"]
+    bad = client.post(f"/api/figures/{figs['Ilkas Onkel']}/split", json={"name": "Y"})
+    assert bad.status_code == 422 and "Nichts ausgewählt" in bad.json()["detail"]
+    taken = client.post(f"/api/figures/{figs['Ilkas Onkel']}/split", json={"chapter_ids": [chapter], "name": "Jonte"})
+    assert taken.status_code == 409
