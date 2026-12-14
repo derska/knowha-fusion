@@ -128,7 +128,10 @@ class FigureChange(BaseModel):
 
 
 class RelationChange(BaseModel):
-    status: Status
+    status: Status | None = None
+    from_id: int | None = None
+    to_id: int | None = None
+    kind: str | None = Field(default=None, max_length=100)
 
 
 class Merge(BaseModel):
@@ -205,11 +208,17 @@ def change_figure(conn: Conn, figure_id: int, change: FigureChange) -> dict[str,
 
 @router.patch("/relations/{relation_id}")
 def change_relation(conn: Conn, relation_id: int, change: RelationChange) -> dict[str, Any]:
+    """Status setzen oder die Beziehung korrigieren (Figur auf einer Seite, Art). Antwort: die Beziehung, die danach
+    gilt; sie kann eine andere Nummer haben, wenn es die korrigierte Beziehung schon gab."""
     try:
-        bible.set_status(conn, "relation", relation_id, change.status)
-    except bible.NotFound:
-        raise HTTPException(status_code=404, detail="Beziehung nicht gefunden") from None
-    return {"id": relation_id, "status": change.status}
+        new_id = bible.update_relation(conn, relation_id, from_id=change.from_id, to_id=change.to_id,
+                                       kind=change.kind, status=change.status)
+    except bible.NotFound as exc:
+        raise HTTPException(status_code=404, detail=f"Nicht gefunden ({exc})") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    row = conn.execute("SELECT id, from_id, to_id, kind, status FROM relation WHERE id = ?", (new_id,)).fetchone()
+    return dict(row)
 
 
 @router.post("/figures/{figure_id}/merge")

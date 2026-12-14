@@ -351,3 +351,192 @@ def test_import_that_removes_a_chapter_removes_its_proposals(conn):
     assert "Dr. Hansen" not in names(conn, "all") and "Ilkas Onkel" not in names(conn, "all")
     assert "Ilka Brenner" in names(conn, "confirmed")
     assert conn.execute("SELECT count(*) FROM bible_reading").fetchone()[0] == 2
+
+
+# --- Bezeichnungen gelten nur im eigenen Kapitel ---------------------------------------------
+
+def test_is_descriptor():
+    from app.bible.quotes import is_descriptor
+    for name in ["der Händler", "Die Südländer", "sein Vater", "ein Fremder", "ihre Mutter", "unserem Kapitän"]:
+        assert is_descriptor(name), name
+    for name in ["Jonte", "Dr. Hansen", "Ilkas Onkel", "Seinhart Brodersen", "Der", "Derek Holm", "Einar"]:
+        assert not is_descriptor(name), name
+
+
+HAENDLER = {
+    K1: {"figuren": [fig("der Händler", "Der Wind roch nach Tang und Diesel."),
+                     fig("Jonte", "„Jonte Matthiesen. Ich hab den Schlüssel.“")],
+         "beziehungen": [rel("der Händler", "Jonte", "Kunde", "Der Wind roch nach Tang und Diesel.")]},
+    K3: {"figuren": [fig("der Händler", "Jonte flickte Netze und sah nicht auf."),
+                     fig("Jonte", "Jonte flickte Netze und sah nicht auf.")], "beziehungen": []},
+}
+
+
+def test_same_descriptor_in_two_chapters_gives_two_figures(conn):
+    read(conn, FakeModel(HAENDLER))
+    haendler = [f for f in store.figure_list(conn) if f["name"] == "der Händler"]
+    assert [(f["chapters"], f["first_chapter"]) for f in haendler] == [(1, 1), (1, 3)]
+    assert [f["chapters"] for f in store.figure_list(conn) if f["name"] == "Jonte"] == [2]  # Eigenname verbindet
+    read(conn, FakeModel(HAENDLER))  # erneutes Lesen findet die Figur im selben Kapitel wieder
+    assert len([f for f in store.figure_list(conn) if f["name"] == "der Händler"]) == 2
+
+
+def test_renamed_descriptor_becomes_a_name_for_all_chapters(conn):
+    read(conn, FakeModel(HAENDLER), titles={K1})
+    first = [f for f in store.figure_list(conn) if f["name"] == "der Händler"][0]["id"]
+    store.rename_figure(conn, first, "Okke")
+    answers = {K3: {"figuren": [fig("Okke", "Jonte flickte Netze und sah nicht auf.")], "beziehungen": []}}
+    read(conn, FakeModel(answers), titles={K3})
+    assert store.figure_detail(conn, first)["evidence"][-1]["chapter_ordinal"] == 3
+
+
+def test_migration_binds_existing_descriptors_to_their_first_chapter(tmp_path):
+    import shutil
+    old = tmp_path / "bis2"
+    old.mkdir()
+    for f in db.migrations()[:2]:
+        shutil.copy(f[1], old / f[1].name)
+    c = db.connect(tmp_path / "m.sqlite")
+    db.migrate(c, old)
+    import_file(c, DATA / "beispielroman.txt")
+    ids = [r[0] for r in c.execute("SELECT id FROM chapter ORDER BY ordinal")]
+    for name, key in [("der Händler", "derhaendler"), ("Jonte", "jonte"), ("die Fremden", "diefremden")]:
+        fid = c.execute("INSERT INTO figure (name) VALUES (?)", (name,)).lastrowid
+        c.execute("INSERT INTO figure_alias (figure_id, alias, alias_key) VALUES (?, ?, ?)", (fid, name, key))
+        if name != "die Fremden":  # die Fremden ohne Beleg bleiben allgemein
+            for ch in (ids[2], ids[1]):
+                c.execute("INSERT INTO evidence (chapter_id, paragraph, quote, figure_id) VALUES (?, 1, 'x', ?)",
+                          (ch, fid))
+    c.commit()
+    assert db.migrate(c) == len(db.migrations())
+    scope = dict(c.execute("SELECT alias, chapter_id FROM figure_alias").fetchall())
+    assert scope == {"der Händler": ids[1], "Jonte": None, "die Fremden": None}
+    c.close()
+
+
+# --- Beziehungen korrigieren -----------------------------------------------------------------
+
+def relation_of(conn, kind):
+    return conn.execute("SELECT * FROM relation WHERE kind = ?", (kind,)).fetchone()
+
+
+def test_edit_relation_target_confirms_and_survives_rereading(conn):
+    read(conn)
+    r = relation_of(conn, "Schuldner")
+    ilka = figure_id(conn, "Ilka")
+    new_id = store.update_relation(conn, r["id"], to_id=ilka)
+    edited = conn.execute("SELECT * FROM relation WHERE id = ?", (new_id,)).fetchone()
+    assert (edited["from_id"], edited["to_id"], edited["status"]) == (r["from_id"], ilka, "confirmed")
+    assert conn.execute("SELECT count(*) FROM evidence WHERE relation_id = ?", (new_id,)).fetchone()[0] == 1
+    read(conn, titles={K3})  # das Modell schlägt die alte Fassung wieder vor, die Korrektur bleibt
+    assert conn.execute("SELECT status FROM relation WHERE id = ?", (new_id,)).fetchone()[0] == "confirmed"
+
+
+def test_edit_relation_kind_and_direction_and_status_only(conn):
+    read(conn)
+    r = relation_of(conn, "Onkel")
+    store.update_relation(conn, r["id"], from_id=r["to_id"], to_id=r["from_id"], kind="Nichte")
+    edited = relation_of(conn, "Nichte")
+    assert (edited["from_id"], edited["to_id"], edited["kind_key"]) == (r["to_id"], r["from_id"], "nichte")
+    store.update_relation(conn, edited["id"], status="proposed")
+    assert relation_of(conn, "Nichte")["status"] == "proposed"
+
+
+def test_edit_relation_onto_existing_one_combines_them(conn):
+    read(conn)
+    a, b = relation_of(conn, "Onkel"), relation_of(conn, "Schuldner")
+    kept = store.update_relation(conn, a["id"], from_id=b["from_id"], to_id=b["to_id"], kind="schuldner")
+    assert kept == b["id"] and relation_of(conn, "Onkel") is None
+    assert conn.execute("SELECT count(*) FROM evidence WHERE relation_id = ?", (kept,)).fetchone()[0] == 2
+
+
+def test_edit_relation_refuses_nonsense(conn):
+    read(conn)
+    r = relation_of(conn, "Onkel")
+    with pytest.raises(ValueError):
+        store.update_relation(conn, r["id"], to_id=r["from_id"])
+    with pytest.raises(ValueError):
+        store.update_relation(conn, r["id"], kind="  ")
+    with pytest.raises(store.NotFound):
+        store.update_relation(conn, r["id"], to_id=9999)
+
+
+def test_api_edit_relation_and_overview_totals(client):
+    overview = run_and_wait(client)
+    assert overview["chapters"]["dropped"] == 2 and overview["chapters"]["duration_ms"] > 0
+    jonte = next(f for f in client.get("/api/figures").json() if f["name"] == "Jonte Matthiesen")
+    ilka = next(f for f in client.get("/api/figures").json() if f["name"] == "Ilka Brenner")
+    rel_ = client.get(f"/api/figures/{jonte['id']}").json()["relations"][0]
+    r = client.patch(f"/api/relations/{rel_['id']}", json={"to_id": ilka["id"], "kind": "Beschützer"})
+    assert r.status_code == 200 and r.json()["status"] == "confirmed" and r.json()["kind"] == "Beschützer"
+    assert client.patch(f"/api/relations/{rel_['id']}", json={"to_id": jonte["id"]}).status_code == 422
+    assert client.patch("/api/relations/9999", json={"status": "rejected"}).status_code == 404
+
+
+# --- Zeit einer Beziehung --------------------------------------------------------------------
+
+def rel_t(von, zu, art, zeit, beleg):
+    return {**rel(von, zu, art, beleg), "zeit": zeit}
+
+
+def test_split_time_moves_time_words_out_of_the_kind():
+    from app.bible.extract import split_time
+    assert split_time("ehemaliger Diener") == ("Diener", "frueher")
+    assert split_time("Ex-Frau", "besteht") == ("Frau", "frueher")
+    assert split_time("früherer Herr", "endet") == ("Herr", "endet")
+    assert split_time("Diener", "früher") == ("Diener", "frueher")
+    assert split_time("Diener", "unsinn") == ("Diener", "besteht")
+    assert split_time("Ehemann") == ("Ehemann", "besteht")
+
+
+DIENER = {
+    K1: {"figuren": [fig("Ilka", "Ilka nickte."), fig("Jonte", "„Jonte Matthiesen. Ich hab den Schlüssel.“")],
+         "beziehungen": [rel_t("Jonte", "Ilka", "Diener", "beginnt", "„Jonte Matthiesen. Ich hab den Schlüssel.“")]},
+    K2: {"figuren": [], "beziehungen": [
+        rel_t("Jonte", "Ilka", "Diener", "besteht", "Mittags klopfte Jonte. Er brachte Brötchen"),
+        rel_t("Jonte", "Ilka", "Diener", "endet", "Den Umschlag bemerkte er sofort, sagte aber nichts.")]},
+    K3: {"figuren": [], "beziehungen": [
+        rel_t("Jonte", "Ilka", "ehemaliger Diener", "besteht", "Zum ersten Mal duzte er sie.")]},
+}
+
+
+def test_one_relation_with_a_course_over_the_chapters(conn):
+    read(conn, FakeModel(DIENER))
+    rows = conn.execute("SELECT kind FROM relation").fetchall()
+    assert [r[0] for r in rows] == ["Diener"]  # „ehemaliger Diener“ ist dieselbe Beziehung, nur später
+    detail = store.figure_detail(conn, figure_id(conn, "Jonte"))
+    (relation,) = detail["relations"]
+    assert [(t["chapter_ordinal"], t["time"]) for t in relation["timeline"]] == [
+        (1, "beginnt"), (2, "besteht"), (2, "endet"), (3, "frueher")]
+    assert [e["time"] for e in relation["evidence"]] == ["beginnt", "besteht", "endet", "frueher"]
+    assert all(e["time"] is None for e in detail["evidence"])  # Belege für die Figur selbst haben keine Zeit
+
+
+def test_prompt_change_makes_read_chapters_stale(conn, monkeypatch):
+    read(conn)
+    assert store.chapters_to_read(conn) == []
+    monkeypatch.setattr(store, "PROMPT_VERSION", "figuren-x")
+    assert len(store.chapters_to_read(conn)) == 3
+    assert store.overview(conn)["chapters"]["outdated"] == 3
+
+
+def test_migration_marks_existing_relation_evidence_as_current(tmp_path):
+    import shutil
+    old = tmp_path / "bis3"
+    old.mkdir()
+    for f in db.migrations()[:3]:
+        shutil.copy(f[1], old / f[1].name)
+    c = db.connect(tmp_path / "m.sqlite")
+    db.migrate(c, old)
+    import_file(c, DATA / "beispielroman.txt")
+    a = c.execute("INSERT INTO figure (name) VALUES ('A')").lastrowid
+    b = c.execute("INSERT INTO figure (name) VALUES ('B')").lastrowid
+    r = c.execute("INSERT INTO relation (from_id, to_id, kind, kind_key) VALUES (?, ?, 'Diener', 'diener')",
+                  (a, b)).lastrowid
+    c.execute("INSERT INTO evidence (chapter_id, paragraph, quote, relation_id) VALUES (1, 1, 'x', ?)", (r,))
+    c.execute("INSERT INTO evidence (chapter_id, paragraph, quote, figure_id) VALUES (1, 1, 'x', ?)", (a,))
+    c.commit()
+    db.migrate(c)
+    assert dict(c.execute("SELECT figure_id IS NULL, time_aspect FROM evidence").fetchall()) == {
+        1: "besteht", 0: None}
+    c.close()

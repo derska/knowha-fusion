@@ -745,3 +745,19 @@ h3 {
   text-decoration: underline;
   cursor: pointer;
 }
+
+.relation-edit {
+  padding: 0.6rem 0.75rem;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: var(--radius-small);
+}
+
+.relation-edit .kind {
+  width: 10rem;
+}
+
+.timeline {
+  margin: 0.2rem 0 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}

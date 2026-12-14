@@ -28,6 +28,20 @@ def name_key(name: str) -> str:
     return re.sub(r"[\W_]+", "", s)
 
 
+# Artikel und Possessivpronomen am Anfang machen einen Namen zur Bezeichnung („der Händler“, „die Südländer“,
+# „sein Vater“). Bezeichnungen meinen in verschiedenen Kapiteln oft verschiedene Figuren und gelten deshalb nur im
+# Kapitel, in dem sie vorkommen. Gleiche Liste in app/migrations/0003_bezeichnungen_je_kapitel.sql.
+DESCRIPTOR_WORDS = frozenset(
+    "der die das den dem des ein eine einer eines einem einen".split()
+    + [stem + end for stem in ("mein", "dein", "sein", "ihr", "unser") for end in ("", "e", "er", "em", "en", "es")]
+    + "euer eure eurer eurem euren eures".split())
+
+
+def is_descriptor(name: str) -> bool:
+    first, _, rest = (name or "").strip().partition(" ")
+    return bool(rest.strip()) and first.casefold() in DESCRIPTOR_WORDS
+
+
 def comparable(text: str) -> str:
     """Fassung für den Zitatabgleich: Typografie angeglichen, Leerraum zusammengefasst, Kleinschreibung."""
     plain = unicodedata.normalize("NFKC", text).translate(_TYPOGRAPHY)

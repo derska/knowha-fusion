@@ -8,13 +8,14 @@ app/bible/store.py.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from app.llm.client import LLMError, LLMResult
 
-PROMPT_VERSION = "figuren-1"
+PROMPT_VERSION = "figuren-2"  # 2: Zeit der Beziehung (besteht, früher, beginnt, endet)
 PURPOSE = "bibel.figuren"
 # Längere Kapitel werden an Absatzgrenzen geteilt. 40.000 Zeichen sind grob 10.000 Tokens und lassen im
 # KV-residenten Kontext von strata (32.768 Tokens) Platz für Denkphase und Antwort.
@@ -33,9 +34,17 @@ Regeln:
 - Beziehungen: dauerhafte Verhältnisse zwischen zwei Figuren, zum Beispiel Onkel, Schwester, verheiratet,
   befreundet, verfeindet, verliebt, Nachbar, Kollege, Vorgesetzter. Keine einzelnen Handlungen wie „bringt Tee“
   oder „schweigt“. art: ein bis drei Wörter, gelesen als „von ist art von zu“: „Jonte ist der Nachbar von Ilka“
-  ergibt von Jonte, zu Ilka, art Nachbar.
+  ergibt von Jonte, zu Ilka, art Nachbar. Die Art ohne Zeitwörter: „Diener“, nicht „ehemaliger Diener“.
+  zeit: wie die Beziehung zur Zeit der Handlung in diesem Abschnitt steht:
+  besteht = gilt jetzt; frueher = bestand früher und ist vorbei (ehemaliger Diener, frühere Frau);
+  beginnt = entsteht in diesem Abschnitt; endet = endet in diesem Abschnitt (Entlassung, Trennung, Tod).
 - beleg: ein wörtliches, zusammenhängendes Zitat aus dem Abschnitt, höchstens zwei Sätze, Zeichen für Zeichen
   übernommen. Gibt es keinen passenden Beleg, die Angabe weglassen."""
+
+# Zeit einer Beziehung je Beleg, aus Sicht der Handlung im jeweiligen Kapitel
+TIMES = ("besteht", "frueher", "beginnt", "endet")
+# Zeitwörter, die das Modell trotz Anweisung in die Art schreibt: „ehemaliger Diener“ → Diener, früher
+_PAST_PREFIX = re.compile(r"^(?:ehemalig|früher|frueher|einstig|vormalig|damalig)\w*\s+|^ex-\s*", re.IGNORECASE)
 
 _QUOTE = {"type": "string", "description": "wörtliches Zitat aus dem Abschnitt, das die Angabe belegt"}
 SCHEMA: dict[str, Any] = {
@@ -46,9 +55,9 @@ SCHEMA: dict[str, Any] = {
             "properties": {"name": {"type": "string"}, "aliase": {"type": "array", "items": {"type": "string"}},
                            "beschreibung": {"type": "string"}, "beleg": _QUOTE}}},
         "beziehungen": {"type": "array", "items": {
-            "type": "object", "additionalProperties": False, "required": ["von", "zu", "art", "beleg"],
+            "type": "object", "additionalProperties": False, "required": ["von", "zu", "art", "zeit", "beleg"],
             "properties": {"von": {"type": "string"}, "zu": {"type": "string"}, "art": {"type": "string"},
-                           "beleg": _QUOTE}}},
+                           "zeit": {"type": "string", "enum": list(TIMES)}, "beleg": _QUOTE}}},
     },
 }
 
@@ -78,6 +87,7 @@ class RelationProposal:
     kind: str
     quote: str
     call_id: int | None = None
+    time: str = "besteht"
 
 
 @dataclass
@@ -106,6 +116,16 @@ def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def split_time(kind: str, time: str = "") -> tuple[str, str]:
+    """Art ohne Zeitwort und Zeit der Beziehung. Unbekannte Zeit gilt als „besteht“."""
+    time = time.casefold().replace("ü", "ue")
+    time = time if time in TIMES else "besteht"
+    stripped = _PAST_PREFIX.sub("", kind).strip()
+    if stripped != kind.strip():
+        return stripped, "frueher" if time == "besteht" else time
+    return kind.strip(), time
+
+
 def parse_answer(text: str, into: Extraction, call_id: int | None = None) -> None:
     """Antwort tolerant lesen: Einträge mit fehlenden Pflichtfeldern zählen als übersprungen, der Rest bleibt."""
     try:
@@ -125,8 +145,12 @@ def parse_answer(text: str, into: Extraction, call_id: int | None = None) -> Non
         if not isinstance(item, dict) or not all(_text(item.get(k)) for k in ("von", "zu", "art", "beleg")):
             into.skipped += 1
             continue
-        into.relations.append(RelationProposal(_text(item["von"]), _text(item["zu"]), _text(item["art"]),
-                                               _text(item["beleg"]), call_id))
+        kind, time = split_time(_text(item["art"]), _text(item.get("zeit")))
+        if not kind:
+            into.skipped += 1
+            continue
+        into.relations.append(RelationProposal(_text(item["von"]), _text(item["zu"]), kind, _text(item["beleg"]),
+                                               call_id, time))
 
 
 def _log_call(conn: sqlite3.Connection, model: str, input_chars: int, result: LLMResult | None,

@@ -352,6 +352,7 @@ function setupImport() {
 // --- Figuren und Beziehungen (Story-Bibel) ---------------------------------------------------
 
 const STATUS_LABEL = { proposed: "Vorschlag", confirmed: "bestätigt", rejected: "verworfen" };
+const TIME_LABEL = { besteht: "besteht", frueher: "früher", beginnt: "beginnt", endet: "endet" };
 const POLL_MS = 2000;
 let bibleTimer = null;
 let bibleWasRunning = false;
@@ -412,8 +413,14 @@ async function loadBible() {
       if (!ch.total) {
         state.textContent = "Noch kein Manuskript importiert. Zuerst unter „Stellen suchen“ den Export einlesen.";
       } else {
-        const open = b.to_read ? `, ${de(b.to_read)} noch zu lesen (neu, geändert oder mit Fehler)` : ", alle aktuell";
+        const why = [[ch.unread, "noch nie gelesen"], [ch.outdated, "veraltet, weil Kapitel oder Leseanweisung geändert"],
+                     [ch.errors, "mit Fehler (siehe unten)"]].filter(([n]) => n).map(([n, t]) => `${de(n)} ${t}`);
+        const open = b.to_read ? `. Noch zu lesen: ${why.join(", ")}` : ", alle aktuell";
         let text = `${de(ch.current)} von ${de(ch.total)} Kapiteln gelesen${open}.`;
+        if (ch.current) {
+          const avg = ch.duration_ms >= 1000 * ch.current ? `, im Schnitt ${de(Math.round(ch.duration_ms / 1000 / ch.current))} s je Kapitel` : "";
+          text += ` Bisher ${de(ch.dropped)} Angaben ohne Beleg verworfen${avg}.`;
+        }
         if (job.finished_at) {
           text += ` Letzter Lauf: ${de(job.done)} Kapitel gelesen, dabei ${de(job.figures)} Angaben zu Figuren und ` +
             `${de(job.relations)} zu Beziehungen übernommen, ${de(job.dropped)} ohne Beleg verworfen.`;
@@ -501,7 +508,8 @@ function evidenceList(items) {
   const ol = el("ol", null, "evidence");
   for (const e of items) {
     const li = document.createElement("li");
-    const where = el("p", `Kapitel ${e.chapter_ordinal} · ${e.chapter_title} · Absatz ${e.paragraph}`, "where");
+    const time = e.time ? ` · ${TIME_LABEL[e.time] || e.time}` : "";
+    const where = el("p", `Kapitel ${e.chapter_ordinal} · ${e.chapter_title} · Absatz ${e.paragraph}${time}`, "where");
     const link = el("a", "im Text zeigen");
     link.href = `?${new URLSearchParams({ q: e.quote, mode: "exact", sort: "book" })}#suche`;
     where.append(" · ", link);
@@ -547,6 +555,59 @@ async function figureAction(request, msg) {
   } catch (e) {
     warn(msg, e.message);
   }
+}
+
+// Auswahl-Einträge für Figuren. Gleiche Namen („der Händler“ aus zwei Kapiteln) bekommen das Kapitel dazu.
+function figureLabel(fig, all) {
+  const twins = all.filter((o) => o.name === fig.name).length > 1;
+  return twins && fig.first_chapter ? `${fig.name} (ab Kap. ${fig.first_chapter})` : fig.name;
+}
+
+function figureOptions(list, selectedId) {
+  return list.map((o) => {
+    const opt = el("option", figureLabel(o, list));
+    opt.value = String(o.id);
+    if (o.id === selectedId) opt.selected = true;
+    return opt;
+  });
+}
+
+// Formular zum Korrigieren einer Beziehung: Von, Art, Zu. Speichern bestätigt sie zugleich.
+function relationEditor(r, f, choices, msg, close) {
+  const form = el("form", null, "inline-form relation-edit");
+  const fromId = r.direction === "out" ? f.id : r.other.id;
+  const toId = r.direction === "out" ? r.other.id : f.id;
+  const mk = (label, node, suffix) => {
+    node.id = `rel-${r.id}-${suffix}`;
+    const l = el("label", label);
+    l.htmlFor = node.id;
+    return [l, node];
+  };
+  const from = el("select", null, "field");
+  from.append(...figureOptions(choices, fromId));
+  const kind = el("input", null, "field kind");
+  kind.value = r.kind;
+  kind.required = true;
+  kind.maxLength = 100;
+  const to = el("select", null, "field");
+  to.append(...figureOptions(choices, toId));
+  const save = el("button", "Speichern und bestätigen", "btn small");
+  save.type = "submit";
+  const cancel = actionButton("Abbrechen", close);
+  form.append(...mk("Von", from, "von"), ...mk("ist", kind, "art"), ...mk("von/zu", to, "zu"), save, cancel);
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (from.value === to.value) {
+      warn(msg, "Eine Beziehung braucht zwei verschiedene Figuren.");
+      return;
+    }
+    figureAction(async () => {
+      await sendJson(`api/relations/${r.id}`, "PATCH",
+        { from_id: Number(from.value), to_id: Number(to.value), kind: kind.value.trim() });
+      return getJson(`api/figures/${f.id}`);
+    }, msg);
+  });
+  return form;
 }
 
 // Zählt Darstellungen der Detailansicht: Kommt eine ältere Antwort erst nach einer neueren an, wird sie verworfen
@@ -597,18 +658,19 @@ async function renderFigure(f) {
   const mergeBtn = el("button", "Zusammenführen", "btn secondary small");
   mergeBtn.type = "submit";
   merge.append(mergeLabel, select, mergeBtn);
+  let choices = [];
   try {
-    const others = (await getJson("api/figures?status=open")).filter((o) => o.id !== f.id);
-    others.sort((a, b) => a.name.localeCompare(b.name, "de"));
-    select.append(...others.map((o) => {
-      const opt = el("option", o.name);
-      opt.value = String(o.id);
-      return opt;
-    }));
-    mergeBtn.disabled = others.length === 0;
-  } catch (e) {
-    mergeBtn.disabled = true;
+    choices = await getJson("api/figures?status=open");
+  } catch (e) { /* Auswahl bleibt leer */ }
+  // Figuren, die nicht „offen“ sind (verworfen), trotzdem wählbar halten, wenn sie hier vorkommen
+  const known = new Set(choices.map((c) => c.id));
+  for (const extra of [f, ...f.relations.map((r) => r.other)]) {
+    if (!known.has(extra.id)) { choices.push({ ...extra, first_chapter: null }); known.add(extra.id); }
   }
+  choices.sort((a, b) => a.name.localeCompare(b.name, "de") || (a.first_chapter ?? 0) - (b.first_chapter ?? 0));
+  const others = choices.filter((o) => o.id !== f.id);
+  select.append(...figureOptions(others));
+  mergeBtn.disabled = others.length === 0;
   merge.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const target = select.selectedOptions[0];
@@ -634,6 +696,9 @@ async function renderFigure(f) {
     if (r.direction === "out") line.append(`${f.name} → `, other, ": ", kind);
     else line.append(other, ` → ${f.name}: `, kind);
     line.append(" ", badge(r.status));
+    const course = el("p", r.timeline.map((t) => `Kap. ${t.chapter_ordinal} ${TIME_LABEL[t.time] || t.time}`).join(" · "),
+      "timeline");
+    course.title = "Verlauf: wie die Beziehung in den Kapiteln steht";
     const act = el("span", null, "relation-actions");
     const setRel = (status) => () => figureAction(async () => {
       await sendJson(`api/relations/${r.id}`, "PATCH", { status });
@@ -642,7 +707,16 @@ async function renderFigure(f) {
     if (r.status !== "confirmed") act.append(actionButton("Bestätigen", setRel("confirmed")));
     if (r.status !== "rejected") act.append(actionButton("Verwerfen", setRel("rejected")));
     if (r.status !== "proposed") act.append(actionButton("Wieder als Vorschlag", setRel("proposed")));
-    li.append(line, act);
+    const editBtn = actionButton("Ändern", () => {
+      const form = relationEditor(r, f, choices, msg, () => { form.remove(); editBtn.hidden = false; });
+      editBtn.hidden = true;
+      act.after(form);
+      form.querySelector("select").focus();
+    });
+    act.append(editBtn);
+    li.append(line);
+    if (r.timeline.length) li.append(course);
+    li.append(act);
     if (r.evidence.length) {
       const ev = el("details", null, "tips");
       ev.append(el("summary", `Belege (${de(r.evidence.length)})`), evidenceList(r.evidence));
