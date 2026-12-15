@@ -1161,15 +1161,26 @@ function applyView() {
   $("graph").querySelector(".graph-layer")?.setAttribute("transform", `translate(${x},${y}) scale(${k})`);
 }
 
+// Im Vollbild wird der sichtbare Ausschnitt so breit wie der Bildschirm, die Mitte bleibt bei x = 500
+function sizeViewBox() {
+  const box = $("graph");
+  let w = GRAPH_W;
+  if ($("graph-stage").classList.contains("is-full") && box.clientHeight > 0) {
+    w = Math.min(GRAPH_W * 3, Math.max(GRAPH_W * 0.5, GRAPH_H * box.clientWidth / box.clientHeight));
+  }
+  box.setAttribute("viewBox", `${((GRAPH_W - w) / 2).toFixed(1)} 0 ${w.toFixed(1)} ${GRAPH_H}`);
+}
+
 function fitGraph() {
   const nodes = graph.data?.nodes || [];
+  const vb = $("graph").viewBox.baseVal;
   if (!nodes.length) { graph.view = { x: 0, y: 0, k: 1 }; applyView(); return; }
   const xs = nodes.map((n) => graph.pos.get(n.id).x), ys = nodes.map((n) => graph.pos.get(n.id).y);
   const pad = 60;
   const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad;
   const y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
-  const k = Math.min(2, GRAPH_W / (x1 - x0), GRAPH_H / (y1 - y0));
-  graph.view = { k, x: (GRAPH_W - k * (x0 + x1)) / 2, y: (GRAPH_H - k * (y0 + y1)) / 2 };
+  const k = Math.min(2, vb.width / (x1 - x0), vb.height / (y1 - y0));
+  graph.view = { k, x: vb.x + (vb.width - k * (x0 + x1)) / 2, y: vb.y + (vb.height - k * (y0 + y1)) / 2 };
   applyView();
 }
 
@@ -1181,7 +1192,29 @@ function svgPoint(evt) {
   return pt.matrixTransform(box.getScreenCTM().inverse());
 }
 
+// Vollbild über die Fullscreen-API; wo es sie nicht gibt, füllt der Rahmen per CSS das Fenster
+function setGraphFull(on) {
+  const stage = $("graph-stage");
+  if (on && stage.requestFullscreen) {
+    stage.requestFullscreen().catch(() => graphFullChanged(true));
+    return;
+  }
+  if (!on && document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }
+  graphFullChanged(on);
+}
+
+function graphFullChanged(on) {
+  $("graph-stage").classList.toggle("is-full", on);
+  document.body.classList.toggle("graph-full-open", on);
+  const b = $("graph-full");
+  b.textContent = on ? "Vollbild beenden" : "Vollbild";
+  b.setAttribute("aria-pressed", String(on));
+  sizeViewBox();
+  if (!graph.moved) fitGraph();
+}
+
 function openFigureFromGraph(id) {
+  if ($("graph-stage").classList.contains("is-full")) setGraphFull(false);
   location.hash = "#figuren";
   showFigure(id);
 }
@@ -1371,6 +1404,16 @@ function setupGraph() {
   for (const id of ["graph-proposed", "graph-isolated"]) $(id).addEventListener("change", loadGraph);
   $("graph-labels").addEventListener("change", () => graph.data && drawGraph());
   $("graph-fit").addEventListener("click", () => { graph.moved = false; fitGraph(); });
+  $("graph-full").addEventListener("click", () => setGraphFull(!$("graph-stage").classList.contains("is-full")));
+  document.addEventListener("fullscreenchange", () => graphFullChanged(document.fullscreenElement === $("graph-stage")));
+  document.addEventListener("keydown", (evt) => {
+    if (evt.key === "Escape" && !document.fullscreenElement && $("graph-stage").classList.contains("is-full")) setGraphFull(false);
+  });
+  window.addEventListener("resize", () => {
+    if (!$("graph-stage").classList.contains("is-full")) return;
+    sizeViewBox();
+    if (!graph.moved) fitGraph();
+  });
 
   let pan = null;
   box.addEventListener("pointerdown", (evt) => {

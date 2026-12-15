@@ -922,3 +922,31 @@ h3 {
   border-radius: 50%;
   border: 1.5px dashed var(--accent);
 }
+
+/* Vollbild: Regler, Schalter, Graph und Legende füllen den Bildschirm, der Graph nimmt den Rest der Höhe */
+.graph-stage.is-full {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  padding: 0.75rem 1rem;
+  background: var(--panel-solid);
+}
+.graph-stage.is-full .graph-controls { margin-top: 0; }
+.graph-stage.is-full .graph-until { flex: 1 1 24rem; }
+.graph-stage.is-full .summary { margin: 0.5rem 0 0; }
+.graph-stage.is-full .graph-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+.graph-stage.is-full #graph {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+/* Ein backdrop-filter am Panel machte es zum Bezugsrahmen für position: fixed; im Vollbild abschalten */
+body.graph-full-open .panel { -webkit-backdrop-filter: none; backdrop-filter: none; }
+.graph-stage.is-full .graph-legend { margin-top: 0.5rem; }

@@ -148,6 +148,7 @@
 
   <section class="view panel" id="view-graph" data-view="graph" aria-labelledby="graph-title" hidden>
     <h1 id="graph-title">Beziehungen</h1>
+    <div id="graph-stage" class="graph-stage">
     <div class="graph-controls">
       <div class="graph-until">
         <label for="graph-until">bis Kapitel</label>
@@ -158,6 +159,7 @@
       <label class="option"><input id="graph-isolated" type="checkbox"> auch Figuren ohne Beziehung</label>
       <label class="option"><input id="graph-labels" type="checkbox" checked> Art an den Linien</label>
       <button id="graph-fit" type="button" class="btn secondary small">Einpassen</button>
+      <button id="graph-full" type="button" class="btn secondary small" aria-pressed="false">Vollbild</button>
     </div>
     <p id="graph-summary" class="summary" aria-live="polite"></p>
     <div class="graph-wrap">
@@ -169,8 +171,10 @@
       <li><span class="sample vorschlag"></span> Beziehung als Vorschlag (dünn, blass)</li>
       <li><span class="sample-node vorschlag"></span> Figur als Vorschlag (gestrichelter Kreis)</li>
     </ul>
+    </div>
     <p class="hint small-text">Eine Figur ziehen verschiebt sie, die freie Fläche ziehen verschiebt alles, das Mausrad
-      zoomt. Klick oder Eingabetaste auf einer Figur öffnet sie in „Figuren“. Der Regler zeigt den Stand bis zu einem
+      zoomt. Klick oder Eingabetaste auf einer Figur öffnet sie in „Figuren“. „Vollbild“ zeigt den Graphen
+      bildschirmfüllend, Esc beendet es. Der Regler zeigt den Stand bis zu einem
       Kapitel: Was erst später beginnt, fehlt noch.</p>
     <details class="tips">
       <summary>Als Tabelle</summary>
