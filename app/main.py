@@ -18,13 +18,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app import db
+from app.answer.ask import AnswerError, answer_question
 from app.bible import store as bible
 from app.bible.extract import ChatClient
 from app.bible.graph import graph_data
 from app.bible.job import BibleJob
 from app.config import REPO_ROOT, Settings, get_settings
 from app.importer.sync import NoChaptersError, import_bytes
-from app.llm.client import LLMClient, server_health
+from app.llm.client import LLMClient, LLMError, server_health
 from app.search.passages import MAX_LIMIT, QueryError, search_passages
 
 # Obergrenze für hochgeladene Exporte. Das Manuskript hat rund 0,8 MB; das Vielfache lässt Raum zum Wachsen.
@@ -84,6 +85,29 @@ def search(
         return search_passages(conn, q, mode=mode, sort=sort, limit=limit)
     except QueryError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+class Question(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    until: int | None = Field(default=None, ge=1)
+    passages_only: bool = False  # nur die gefundenen Stellen, ohne Modell
+
+
+@router.post("/ask")
+def ask(request: Request, conn: Conn, q: Question) -> dict[str, Any]:
+    """Antwort mit Fundstelle (app/answer/). Dauert mit Modell meist einige zehn Sekunden; jeder Aufruf steht in
+    llm_call. Ohne gefundene Stelle wird das Modell nicht gefragt."""
+    settings: Settings = request.app.state.settings
+    try:
+        client = None if q.passages_only else request.app.state.llm_factory()
+    except LLMError as exc:
+        raise HTTPException(status_code=503, detail=f"Sprachmodell: {exc}") from None
+    try:
+        return answer_question(conn, client, model=settings.llm_model, question=q.question, until=q.until)
+    except QueryError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except AnswerError as exc:
+        raise HTTPException(status_code=502, detail=f"Sprachmodell: {exc}") from None
 
 
 @router.post("/import")
@@ -342,7 +366,8 @@ def create_app(settings: Settings | None = None, llm_factory: Callable[[], ChatC
 
     app = FastAPI(title="knowha-fusion", lifespan=lifespan)
     app.state.settings = s = settings or get_settings()
-    app.state.bible_job = BibleJob(s.db_path, llm_factory or _llm_factory(s), s.llm_model)
+    app.state.llm_factory = llm_factory or _llm_factory(s)
+    app.state.bible_job = BibleJob(s.db_path, app.state.llm_factory, s.llm_model)
     app.include_router(router)
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
     return app

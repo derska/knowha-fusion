@@ -1042,6 +1042,175 @@ function openFigures() {
   loadFigures();
 }
 
+// --- Fragen: Antworten mit Fundstelle ----------------------------------------------------------
+// Antworten bleiben bis zum Neuladen der Seite untereinander stehen, die neueste oben. Gespeichert wird nur der
+// Modellaufruf (llm_call), nicht die Antwort.
+
+let askCount = 0;
+let askUntilFilled = false;
+
+async function fillAskUntil() {
+  if (askUntilFilled) return;
+  try {
+    $("ask-until").append(...(await chapters()).map((c) => {
+      const o = el("option", `bis Kapitel ${c.ordinal}: ${c.title}`);
+      o.value = String(c.ordinal);
+      return o;
+    }));
+    askUntilFilled = true;
+  } catch (e) { /* bleibt bei „ganzes Buch“ */ }
+}
+
+// Text mit Verweisen [n] auf die Stellen: die Verweise werden zu Sprungmarken, der Rest bleibt Text
+function referencedText(text, anchor) {
+  const frag = document.createDocumentFragment();
+  let pos = 0;
+  for (const m of text.matchAll(/\[(\d+)\]/g)) {
+    frag.append(text.slice(pos, m.index));
+    const a = el("a", m[0], "ref");
+    a.href = `#${anchor(m[1])}`;
+    a.addEventListener("click", (evt) => {
+      evt.preventDefault();  // die Adresse bestimmt die Ansicht, deshalb nicht über den Hash springen
+      const target = document.getElementById(anchor(m[1]));
+      if (!target) return;
+      target.closest("details").open = true;
+      target.scrollIntoView({ block: "center", behavior: "smooth" });
+      target.classList.add("flash");
+      setTimeout(() => target.classList.remove("flash"), 1600);
+    });
+    frag.append(a);
+    pos = m.index + m[0].length;
+  }
+  frag.append(text.slice(pos));
+  return frag;
+}
+
+function chapterPlace(ordinal, title, paragraph) {
+  return `Kapitel ${ordinal} „${title}“${paragraph ? `, Absatz ${paragraph}` : ""}`;
+}
+
+function renderAnswer(res, passagesOnly) {
+  const k = ++askCount;
+  const anchor = (n) => `antwort-${k}-stelle-${n}`;
+  const box = el("article", null, "answer");
+  const head = el("h2", res.question);
+  box.append(head);
+  if (res.until) box.append(el("p", `Stand bis Kapitel ${res.until}`, "where"));
+
+  if (!res.passages.length) {
+    const note = el("div", null, "notice");
+    note.append(el("p", "Die Suche hat keine passende Stelle gefunden, das Modell wurde nicht gefragt."),
+                el("p", `Gesucht wurde nach: ${res.terms.join(", ")}. Eine Frage mit den Wörtern, die im Text stehen, `
+                         + "findet oft mehr."));
+    box.append(note);
+    return box;
+  }
+
+  if (res.answer) {
+    box.append(el("p", null, "answer-text"));
+    box.lastChild.append(referencedText(res.answer, anchor));
+    if (res.missing) {
+      const miss = el("p", null, "answer-missing");
+      miss.append(el("strong", "Nicht gefunden: "), res.missing);
+      box.append(miss);
+    }
+    if (res.citations.length) {
+      box.append(el("h3", "Belege"));
+      const list = el("ol", null, "citations");
+      for (const c of res.citations) {
+        const li = el("li", null, c.verified ? "verified" : "unverified");
+        const where = c.verified
+          ? `${chapterPlace(c.chapter_ordinal, c.chapter_title, c.paragraph)} · Stelle [${c.stelle}]`
+          : `Nicht im Text gefunden${c.stelle ? ` (angegeben: Stelle [${c.stelle}])` : ""}: Dieses Zitat steht so in keiner der gelesenen Stellen.`;
+        const w = el("p", null, "where");
+        w.append(c.verified ? referencedText(where, anchor) : where);
+        li.append(w, el("blockquote", c.quote, "text"));
+        list.append(li);
+      }
+      box.append(list);
+    } else {
+      box.append(el("p", "Das Modell hat keine Belege angegeben.", "answer-missing"));
+    }
+  }
+
+  if (res.facts.length) {
+    const facts = el("details", null, "tips");
+    facts.append(el("summary", `Aus der Story-Bibel (${res.facts.length})`));
+    const ul = el("ul", null, "facts");
+    ul.append(...res.facts.map((f) => el("li", f)));
+    facts.append(ul);
+    box.append(facts);
+  }
+
+  const read = el("details", null, "tips passages");
+  read.open = passagesOnly;
+  read.append(el("summary", `${passagesOnly ? "Gefundene" : "Gelesene"} Stellen (${res.passages.length})`));
+  const list = el("ol", null, "hits passage-list");
+  for (const p of res.passages) {
+    const li = el("li");
+    li.id = anchor(p.n);
+    const span = p.par_start === p.par_end ? `Absatz ${p.par_start}` : `Absätze ${p.par_start}–${p.par_end}`;
+    li.append(el("p", `[${p.n}] Kapitel ${p.chapter_ordinal} „${p.chapter_title}“, ${span}`, "where"));
+    p.paragraphs.forEach((text, i) => {
+      const hit = p.hit_paragraphs.includes(p.par_start + i);
+      li.append(el("p", text, hit ? "text hit" : "text"));
+    });
+    list.append(li);
+  }
+  read.append(list);
+  box.append(read);
+
+  const meta = [`Suchwörter: ${res.terms.join(", ")}`];
+  if (res.truncated) meta.push("weitere Treffer passten nicht mehr in den Umfang");
+  if (res.duration_ms) meta.push(`Modell ${de(Math.round(res.duration_ms / 1000))} s`);
+  box.append(el("p", meta.join(" · "), "where meta"));
+  return box;
+}
+
+async function runAsk(passagesOnly) {
+  const question = $("ask-question").value.trim();
+  const status = $("ask-status");
+  if (!question) { $("ask-question").focus(); return; }
+  const until = $("ask-until").value;
+  const buttons = [$("ask-submit"), $("ask-passages")];
+  buttons.forEach((b) => { b.disabled = true; });
+  status.className = "summary";
+  const started = Date.now();
+  const tick = () => {
+    const s = Math.round((Date.now() - started) / 1000);
+    status.textContent = passagesOnly ? "Suche Stellen …" : `Das Modell liest die Stellen … ${s} s`;
+  };
+  tick();
+  const timer = passagesOnly ? null : setInterval(tick, 1000);
+  try {
+    const res = await sendJson("api/ask", "POST",
+      { question, until: until ? Number(until) : null, passages_only: passagesOnly });
+    const box = renderAnswer(res, passagesOnly);
+    $("ask-results").prepend(box);
+    if (!res.passages.length) status.textContent = "Keine Stelle gefunden.";
+    else if (passagesOnly) status.textContent = `${res.passages.length} Stellen gefunden, das Modell wurde nicht gefragt.`;
+    else {
+      const bad = res.citations.filter((c) => !c.verified).length;
+      status.textContent = `Antwort nach ${de(Math.round((Date.now() - started) / 1000))} s`
+        + (bad ? `, ${bad} ${bad === 1 ? "Zitat" : "Zitate"} nicht im Text gefunden.` : ".");
+    }
+    box.querySelector("h2").scrollIntoView({ block: "start", behavior: "smooth" });
+  } catch (e) {
+    warn(status, `Keine Antwort: ${e.message}`);
+  } finally {
+    clearInterval(timer);
+    buttons.forEach((b) => { b.disabled = false; });
+  }
+}
+
+function setupAsk() {
+  $("ask-form").addEventListener("submit", (evt) => { evt.preventDefault(); runAsk(false); });
+  $("ask-passages").addEventListener("click", () => runAsk(true));
+  $("ask-question").addEventListener("keydown", (evt) => {
+    if (evt.key === "Enter" && (evt.ctrlKey || evt.metaKey)) { evt.preventDefault(); runAsk(false); }
+  });
+}
+
 // --- Beziehungen als Graph: eigenes SVG mit kleiner Kräftesimulation, ohne Bibliothek ----------
 // Positionen bleiben je Figur erhalten, damit der Graph beim Verschieben des Reglers nicht neu springt.
 
@@ -1447,10 +1616,10 @@ function setupGraph() {
   }, { passive: false });
 }
 
-// --- Ansichten: über die Adresse (#suche, #figuren, #beziehungen), damit Zurück und Lesezeichen funktionieren ----
+// --- Ansichten: über die Adresse (#suche, #fragen, #figuren, #beziehungen), damit Zurück und Lesezeichen funktionieren ----
 
 function showView() {
-  const views = { "#figuren": "figures", "#beziehungen": "graph" };
+  const views = { "#fragen": "ask", "#figuren": "figures", "#beziehungen": "graph" };
   const view = views[location.hash] || "search";
   for (const node of document.querySelectorAll("[data-view]")) node.hidden = node.dataset.view !== view;
   for (const a of document.querySelectorAll("[data-nav]")) {
@@ -1460,12 +1629,14 @@ function showView() {
   if (view === "figures") openFigures();
   else clearTimeout(bibleTimer);
   if (view === "graph") loadGraph();
+  if (view === "ask") fillAskUntil();
 }
 
 setupSearch();
 setupImport();
 setupFigures();
 setupGraph();
+setupAsk();
 window.addEventListener("hashchange", showView);
 showView();
 loadStatus();

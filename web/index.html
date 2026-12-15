@@ -11,6 +11,7 @@
   <p class="brand">knowha-fusion</p>
   <nav aria-label="Ansichten" class="views-nav">
     <a href="#suche" data-nav="search">Stellen suchen</a>
+    <a href="#fragen" data-nav="ask">Fragen</a>
     <a href="#figuren" data-nav="figures">Figuren</a>
     <a href="#beziehungen" data-nav="graph">Beziehungen</a>
   </nav>
@@ -99,6 +100,43 @@
       </table>
     </div>
   </details>
+
+  <section class="view panel" id="view-ask" data-view="ask" aria-labelledby="ask-title" hidden>
+    <h1 id="ask-title">Fragen an das Manuskript</h1>
+    <p class="hint">Das lokale Sprachmodell antwortet nur aus Stellen, die die Suche im Manuskript findet, und belegt
+      jede Aussage mit einem Zitat. Ob ein Zitat wirklich im Text steht, prüft die Anwendung; was sich nicht finden
+      lässt, ist markiert. Findet die Suche nichts, wird das Modell gar nicht erst gefragt.</p>
+
+    <form id="ask-form" class="search">
+      <label for="ask-question">Frage</label>
+      <textarea id="ask-question" class="field ask-question" rows="2" maxlength="1000" required
+                placeholder="z. B. Wann erfährt Ilka, was Jonte dem Onkel schuldet?"></textarea>
+      <div class="actions ask-actions">
+        <label class="option">Stand
+          <select id="ask-until" class="field">
+            <option value="">ganzes Buch</option>
+          </select>
+        </label>
+        <button id="ask-submit" type="submit">Fragen</button>
+        <button id="ask-passages" type="button" class="btn secondary">Nur Stellen zeigen</button>
+      </div>
+    </form>
+    <p id="ask-status" class="summary" aria-live="polite"></p>
+
+    <div id="ask-results" class="ask-results"></div>
+
+    <details class="tips">
+      <summary>Wie die Antwort entsteht</summary>
+      <p>Aus der Frage werden die wichtigen Wörter genommen (ohne „wer“, „wann“, „der“ und Ähnliches) und in jeder
+        Wortform gesucht. Ein Absatz muss nicht alle Wörter enthalten; Absätze mit mehr Wörtern der Frage kommen
+        zuerst. Kommt eine Figur aus der Story-Bibel in der Frage vor, werden auch ihre anderen Namen gesucht, und
+        ihre bestätigten Beziehungen gehen als Zusatzwissen mit. Bis zu zwölf Fundstellen mit je einem Absatz davor
+        und danach liest das Modell.</p>
+      <p>Grenzen: Die Suche findet Wörter, keine Bedeutungen. Unregelmäßige Formen („las“ zu „lesen“) und
+        Umschreibungen findet sie nicht. Fehlt etwas, hilft oft eine Frage mit den Wörtern, die im Text stehen.
+        „Nur Stellen zeigen“ zeigt, was das Modell lesen würde, ohne es zu fragen.</p>
+    </details>
+  </section>
 
   <section class="view panel" id="view-figures" data-view="figures" aria-labelledby="figures-title" hidden>
     <h1 id="figures-title">Figuren und Beziehungen</h1>
