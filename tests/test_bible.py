@@ -819,3 +819,53 @@ def test_api_split(client):
     assert bad.status_code == 422 and "Nichts ausgewählt" in bad.json()["detail"]
     taken = client.post(f"/api/figures/{figs['Ilkas Onkel']}/split", json={"chapter_ids": [chapter], "name": "Jonte"})
     assert taken.status_code == 409
+
+
+# --- Graphansicht ----------------------------------------------------------------------------
+
+def test_graph_state_follows_the_course_of_a_relation(conn):
+    from app.bible.graph import graph_data
+    read(conn, FakeModel(DIENER))
+    states = [graph_data(conn, until=n, include_proposed=True)["edges"][0]["state"] for n in (1, 2, 3)]
+    assert states == ["aktiv", "vergangen", "vergangen"]
+    g = graph_data(conn, include_proposed=True)
+    assert g["until"] == 3 and len(g["chapters"]) == 3
+    edge = g["edges"][0]
+    assert (edge["kind"], edge["since"], edge["last_time"], edge["last_chapter"]) == ("Diener", 1, "frueher", 3)
+    assert {n["name"] for n in g["nodes"]} == {"Ilka", "Jonte"}
+
+
+def test_graph_shows_only_confirmed_by_default_and_hides_later_relations(conn):
+    from app.bible.graph import graph_data
+    read(conn)
+    assert graph_data(conn)["edges"] == [] and graph_data(conn)["nodes"] == []
+    schuld = conn.execute("SELECT * FROM relation WHERE kind = 'Schuldner'").fetchone()
+    for fid in (schuld["from_id"], schuld["to_id"]):
+        store.set_status(conn, "figure", fid, "confirmed")
+    store.set_status(conn, "relation", schuld["id"], "confirmed")
+    assert [e["kind"] for e in graph_data(conn)["edges"]] == ["Schuldner"]
+    assert graph_data(conn, until=2)["edges"] == []  # Schuldner ist erst in Kapitel 3 belegt
+    store.set_status(conn, "figure", schuld["to_id"], "rejected")
+    assert graph_data(conn)["edges"] == []  # verworfene Figur: Kante fällt weg
+
+
+def test_graph_manual_relation_without_chapter_is_always_active_and_isolated_figures(conn):
+    from app.bible.graph import graph_data
+    read(conn)
+    hansen, ilka = figure_id(conn, "Dr. Hansen"), figure_id(conn, "Ilka")
+    for fid in (hansen, ilka):
+        store.set_status(conn, "figure", fid, "confirmed")
+    store.create_relation(conn, hansen, ilka, "Arzt")
+    g1 = graph_data(conn, until=1)
+    assert [(e["kind"], e["state"], e["since"]) for e in g1["edges"]] == [("Arzt", "aktiv", None)]
+    store.set_status(conn, "figure", figure_id(conn, "Jonte"), "confirmed")
+    assert "Jonte Matthiesen" not in {n["name"] for n in graph_data(conn)["nodes"]}
+    with_isolated = {n["name"]: n for n in graph_data(conn, include_isolated=True)["nodes"]}
+    assert with_isolated["Jonte Matthiesen"]["degree"] == 0 and with_isolated["Jonte Matthiesen"]["chapters"] == 3
+
+
+def test_api_graph(client):
+    run_and_wait(client)
+    g = client.get("/api/graph", params={"proposed": "true", "until": 1}).json()
+    assert g["until"] == 1 and [e["kind"] for e in g["edges"]] == ["Onkel"]
+    assert client.get("/api/graph", params={"until": 99}).json()["until"] == 3

@@ -159,7 +159,7 @@ Größenordnung: 830 KB Text ergeben etwa 2.000–2.500 Story-Chunks und 10.000�
 | Such-Pipeline (Kandidaten, MMR, Reranker, Prompt „sag, was fehlt“) | chroma `app/ask_selected_cdb_dual.py` | Pool anteilig aus Story, Fakten und Volltext (RRF), MMR-Lambda einstellbar, Kontext auszugsweise statt hart abschneiden, Kapitel-Filter („bis Kapitel 9“) |
 | k3s-Manifeste (Kustomize, DEV/PROD) | chroma `knowha-k3s/` | ein Deployment, hostPath für die SQLite-Datei, `LMSTUDIO_URL` wird zu `LLM_BASE_URL` |
 | Backlog | chroma `Tickets/` | siehe Abschnitt 6 |
-| Graphansicht (Beziehungen der Figuren) | duke `app/graph.js`, `app/vendor/force-graph.min.js` | später (Could). Stark kürzen, nur 2D |
+| Graphansicht (Beziehungen der Figuren) | duke `app/graph.js`, `app/vendor/force-graph.min.js` (nur als Vorbild) | umgesetzt ohne force-graph: eigenes SVG mit kleiner Kräftesimulation in `web/app.js`. Für einige Dutzend Figuren reicht das, die Bibliothek (≈200 KB, Canvas) wäre schwerer zugänglich (Tastatur, Bildschirmleser) und eine weitere Abhängigkeit. Erst bei Hunderten Figuren neu prüfen |
 
 **Nicht übernommen:** aus duke alles zu PMESII, Systemelementen nach TOPFAS, Prognose und Glaskugel, Ländern, Ground Truth, Quellenzuverlässigkeit, OCR, PDF- und XLSX-Lesen, Postgres, Ansible, pgAdmin, Nginx-Container, Demo-Daten, Manual, Branding. Aus chroma: ChromaDB, die Einzelversion, `naive_entities`, das Regex-Routing der Fragetypen als harte Weiche, die Oberfläche (wird neu gebaut).
 

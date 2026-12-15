@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from app import db
 from app.bible import store as bible
 from app.bible.extract import ChatClient
+from app.bible.graph import graph_data
 from app.bible.job import BibleJob
 from app.config import REPO_ROOT, Settings, get_settings
 from app.importer.sync import NoChaptersError, import_bytes
@@ -197,6 +198,12 @@ def bible_stop(request: Request) -> dict[str, Any]:
 def figures(conn: Conn, status: Literal["open", "all", "proposed", "confirmed", "rejected"] = "open",
             chapter_id: int | None = None) -> list[dict]:
     return bible.figure_list(conn, status, chapter_id)
+
+
+@router.get("/graph")
+def graph(conn: Conn, until: int | None = None, proposed: bool = False, isolated: bool = False) -> dict[str, Any]:
+    """Figuren und Beziehungen im Stand bis Kapitel until (Kapitelnummer; ohne Angabe: ganzes Buch)."""
+    return graph_data(conn, until=until, include_proposed=proposed, include_isolated=isolated)
 
 
 @router.get("/figures/{figure_id}")

@@ -12,6 +12,7 @@
   <nav aria-label="Ansichten" class="views-nav">
     <a href="#suche" data-nav="search">Stellen suchen</a>
     <a href="#figuren" data-nav="figures">Figuren</a>
+    <a href="#beziehungen" data-nav="graph">Beziehungen</a>
   </nav>
 </header>
 
@@ -143,6 +144,43 @@
     <ul id="figure-list" class="figure-list"></ul>
 
     <article id="figure-detail" class="figure-detail" hidden aria-live="polite"></article>
+  </section>
+
+  <section class="view panel" id="view-graph" data-view="graph" aria-labelledby="graph-title" hidden>
+    <h1 id="graph-title">Beziehungen</h1>
+    <div class="graph-controls">
+      <div class="graph-until">
+        <label for="graph-until">bis Kapitel</label>
+        <input id="graph-until" type="range" min="1" max="1" value="1" step="1">
+        <output id="graph-until-label" for="graph-until"></output>
+      </div>
+      <label class="option"><input id="graph-proposed" type="checkbox"> auch Vorschläge</label>
+      <label class="option"><input id="graph-isolated" type="checkbox"> auch Figuren ohne Beziehung</label>
+      <label class="option"><input id="graph-labels" type="checkbox" checked> Art an den Linien</label>
+      <button id="graph-fit" type="button" class="btn secondary small">Einpassen</button>
+    </div>
+    <p id="graph-summary" class="summary" aria-live="polite"></p>
+    <div class="graph-wrap">
+      <svg id="graph" role="group" aria-label="Beziehungsgraph" viewBox="0 0 1000 700"></svg>
+    </div>
+    <ul class="graph-legend" aria-label="Legende">
+      <li><span class="sample aktiv"></span> besteht</li>
+      <li><span class="sample vergangen"></span> beendet oder früher</li>
+      <li><span class="sample vorschlag"></span> Beziehung als Vorschlag (dünn, blass)</li>
+      <li><span class="sample-node vorschlag"></span> Figur als Vorschlag (gestrichelter Kreis)</li>
+    </ul>
+    <p class="hint small-text">Eine Figur ziehen verschiebt sie, die freie Fläche ziehen verschiebt alles, das Mausrad
+      zoomt. Klick oder Eingabetaste auf einer Figur öffnet sie in „Figuren“. Der Regler zeigt den Stand bis zu einem
+      Kapitel: Was erst später beginnt, fehlt noch.</p>
+    <details class="tips">
+      <summary>Als Tabelle</summary>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Von</th><th>Art</th><th>Zu</th><th>Stand</th><th>Status</th></tr></thead>
+          <tbody id="graph-table"></tbody>
+        </table>
+      </div>
+    </details>
   </section>
 </main>
 

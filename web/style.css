@@ -814,3 +814,111 @@ h3 {
 .split-form > .btn {
   justify-self: start;
 }
+
+/* --- Beziehungen als Graph ------------------------------------------------------------------- */
+/* Zustand nie nur über Farbe: besteht = durchgezogen, vergangen = gestrichelt, Vorschlag = dünn und blass. */
+
+.graph-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+  margin-top: var(--space);
+}
+.graph-until {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 1 1 100%;
+}
+.graph-until input[type="range"] {
+  flex: 1 1 12rem;
+  accent-color: var(--accent);
+}
+.graph-until output {
+  flex: 0 1 18rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.graph-wrap {
+  margin-top: 0.75rem;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  overflow: hidden;
+}
+#graph {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 10 / 7;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+#graph.panning { cursor: grabbing; }
+
+#graph .edge {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2;
+}
+#graph .edge.vergangen { stroke-dasharray: 7 5; }
+#graph .edge.vorschlag { stroke-width: 1.2; opacity: 0.6; }
+#graph .arrow-head { fill: var(--muted); }
+#graph .edge-label,
+#graph .node-label {
+  fill: var(--ink);
+  font: 12px var(--font-ui);
+  text-anchor: middle;
+  paint-order: stroke;
+  stroke: var(--panel-solid);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+#graph .edge-label { fill: var(--muted); font-size: 11px; dominant-baseline: middle; }
+
+#graph .node { cursor: pointer; }
+#graph .node circle {
+  fill: var(--accent);
+  stroke: var(--panel-solid);
+  stroke-width: 2;
+}
+#graph .node.vorschlag circle {
+  fill: var(--panel-solid);
+  stroke: var(--accent);
+  stroke-dasharray: 3 2;
+}
+#graph .node:focus { outline: none; }
+#graph .node:focus-visible circle { stroke: var(--focus); stroke-width: 4; }
+
+/* Beim Zeigen auf eine Figur treten die anderen zurück */
+#graph .focused .node:not(.near),
+#graph .focused .edge:not(.near),
+#graph .focused .edge-label:not(.near) { opacity: 0.2; }
+#graph .focused .edge.near { stroke: var(--ink); }
+
+.graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.graph-legend li { display: flex; align-items: center; gap: 0.4rem; }
+.graph-legend .sample { display: inline-block; width: 2rem; border-top: 2px solid var(--muted); }
+.graph-legend .sample.vergangen { border-top-style: dashed; }
+.graph-legend .sample.vorschlag { border-top-width: 1px; opacity: 0.6; }
+.graph-legend .sample-node {
+  display: inline-block;
+  width: 0.8rem;
+  height: 0.8rem;
+  border-radius: 50%;
+  border: 1.5px dashed var(--accent);
+}

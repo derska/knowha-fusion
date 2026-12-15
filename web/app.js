@@ -1042,10 +1042,371 @@ function openFigures() {
   loadFigures();
 }
 
-// --- Ansichten: über die Adresse (#suche, #figuren), damit Zurück und Lesezeichen funktionieren ----
+// --- Beziehungen als Graph: eigenes SVG mit kleiner Kräftesimulation, ohne Bibliothek ----------
+// Positionen bleiben je Figur erhalten, damit der Graph beim Verschieben des Reglers nicht neu springt.
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const GRAPH_W = 1000;
+const GRAPH_H = 700;
+// moved: der Autor hat selbst verschoben oder gezoomt, dann passt der Graph sich nicht mehr von allein ein
+const graph = { data: null, pos: new Map(), view: { x: 0, y: 0, k: 1 }, timer: null, moved: false };
+
+function svg(tag, attrs = {}) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  return node;
+}
+
+const nodeRadius = (n) => 7 + 2.5 * Math.sqrt(n.chapters || 0);
+
+// Neue Figuren starten neben einer schon platzierten Nachbarfigur, sonst auf einer Spirale (reproduzierbar)
+function seedPositions(nodes, edges) {
+  const neighbours = new Map(nodes.map((n) => [n.id, []]));
+  for (const e of edges) {
+    neighbours.get(e.source)?.push(e.target);
+    neighbours.get(e.target)?.push(e.source);
+  }
+  let fresh = 0;
+  nodes.forEach((n, i) => {
+    if (graph.pos.has(n.id)) return;
+    fresh++;
+    const placed = neighbours.get(n.id).map((id) => graph.pos.get(id)).find(Boolean);
+    const angle = i * 2.39996;  // goldener Winkel
+    if (placed) {
+      graph.pos.set(n.id, { x: placed.x + 40 * Math.cos(angle), y: placed.y + 40 * Math.sin(angle) });
+    } else {
+      const r = 30 * Math.sqrt(i + 1);
+      graph.pos.set(n.id, { x: GRAPH_W / 2 + r * Math.cos(angle), y: GRAPH_H / 2 + r * Math.sin(angle) });
+    }
+  });
+  return fresh;
+}
+
+// Abstoßung zwischen allen Figuren, Federn entlang der Beziehungen, leichter Zug zur Mitte
+function simulate(nodes, edges, alpha) {
+  const p = nodes.map((n) => graph.pos.get(n.id));
+  const index = new Map(nodes.map((n, i) => [n.id, i]));
+  const links = edges.map((e) => [index.get(e.source), index.get(e.target)]).filter(([a, b]) => a !== b);
+  const steps = Math.round(60 + 240 * alpha);
+  for (let s = 0; s < steps; s++) {
+    const heat = alpha * (1 - s / steps) + 0.02;
+    const f = p.map(() => ({ x: 0, y: 0 }));
+    for (let i = 0; i < p.length; i++) {
+      for (let j = i + 1; j < p.length; j++) {
+        let dx = p[i].x - p[j].x, dy = p[i].y - p[j].y;
+        let d2 = dx * dx + dy * dy;
+        if (d2 < 1) { dx = (i - j) * 0.5 || 0.5; dy = 0.5; d2 = 1; }
+        const push = 4000 / d2;
+        const d = Math.sqrt(d2);
+        f[i].x += push * dx / d; f[i].y += push * dy / d;
+        f[j].x -= push * dx / d; f[j].y -= push * dy / d;
+      }
+    }
+    for (const [a, b] of links) {
+      const dx = p[b].x - p[a].x, dy = p[b].y - p[a].y;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const pull = (d - 130) * 0.05;
+      f[a].x += pull * dx / d; f[a].y += pull * dy / d;
+      f[b].x -= pull * dx / d; f[b].y -= pull * dy / d;
+    }
+    for (let i = 0; i < p.length; i++) {
+      f[i].x += (GRAPH_W / 2 - p[i].x) * 0.01;
+      f[i].y += (GRAPH_H / 2 - p[i].y) * 0.01;
+      const len = Math.hypot(f[i].x, f[i].y);
+      const max = 30 * heat;
+      const scale = len > max ? max / len : 1;
+      p[i].x += f[i].x * scale * heat * 2;
+      p[i].y += f[i].y * scale * heat * 2;
+    }
+  }
+}
+
+// Mehrere Beziehungen zwischen denselben zwei Figuren werden zu Bögen aufgefächert
+function edgeBends(edges) {
+  const groups = new Map();
+  for (const e of edges) {
+    const key = e.source < e.target ? `${e.source}-${e.target}` : `${e.target}-${e.source}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(e);
+  }
+  const bend = new Map();
+  for (const list of groups.values()) {
+    list.forEach((e, i) => {
+      let b = (i - (list.length - 1) / 2) * 36;
+      if (e.source > e.target) b = -b;  // gleiche Seite unabhängig von der Richtung
+      bend.set(e.id, b);
+    });
+  }
+  return bend;
+}
+
+function edgeGeometry(e, bend, radius) {
+  const a = graph.pos.get(e.source), b = graph.pos.get(e.target);
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const d = Math.hypot(dx, dy) || 1;
+  const c = { x: (a.x + b.x) / 2 - bend * dy / d, y: (a.y + b.y) / 2 + bend * dx / d };
+  const toward = (from, to, r) => {
+    const ux = to.x - from.x, uy = to.y - from.y;
+    const l = Math.hypot(ux, uy) || 1;
+    return { x: from.x + r * ux / l, y: from.y + r * uy / l };
+  };
+  const s = toward(a, c, radius.get(e.source));
+  const t = toward(b, c, radius.get(e.target) + 3);
+  const mid = { x: 0.25 * s.x + 0.5 * c.x + 0.25 * t.x, y: 0.25 * s.y + 0.5 * c.y + 0.25 * t.y };
+  return { d: `M${s.x.toFixed(1)},${s.y.toFixed(1)} Q${c.x.toFixed(1)},${c.y.toFixed(1)} ${t.x.toFixed(1)},${t.y.toFixed(1)}`, mid };
+}
+
+function applyView() {
+  const { x, y, k } = graph.view;
+  $("graph").querySelector(".graph-layer")?.setAttribute("transform", `translate(${x},${y}) scale(${k})`);
+}
+
+function fitGraph() {
+  const nodes = graph.data?.nodes || [];
+  if (!nodes.length) { graph.view = { x: 0, y: 0, k: 1 }; applyView(); return; }
+  const xs = nodes.map((n) => graph.pos.get(n.id).x), ys = nodes.map((n) => graph.pos.get(n.id).y);
+  const pad = 60;
+  const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad;
+  const y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
+  const k = Math.min(2, GRAPH_W / (x1 - x0), GRAPH_H / (y1 - y0));
+  graph.view = { k, x: (GRAPH_W - k * (x0 + x1)) / 2, y: (GRAPH_H - k * (y0 + y1)) / 2 };
+  applyView();
+}
+
+// Bildschirmkoordinaten in Koordinaten des SVG (viewBox), vor der Verschiebung/Zoom
+function svgPoint(evt) {
+  const box = $("graph");
+  const pt = box.createSVGPoint();
+  pt.x = evt.clientX; pt.y = evt.clientY;
+  return pt.matrixTransform(box.getScreenCTM().inverse());
+}
+
+function openFigureFromGraph(id) {
+  location.hash = "#figuren";
+  showFigure(id);
+}
+
+function edgeStateText(e) {
+  if (e.last_chapter == null) return "ohne Kapitel, gilt durchgehend";
+  const since = e.since != null && e.since !== e.last_chapter ? `seit Kap. ${e.since}, ` : "";
+  return `${since}zuletzt Kap. ${e.last_chapter}: ${TIME_LABEL[e.last_time] || e.last_time}`;
+}
+
+function drawGraph() {
+  const box = $("graph");
+  const { nodes, edges } = graph.data;
+  const names = new Map(nodes.map((n) => [n.id, n.name]));
+  const radius = new Map(nodes.map((n) => [n.id, nodeRadius(n)]));
+  const bend = edgeBends(edges);
+  const showLabels = $("graph-labels").checked;
+
+  const defs = svg("defs");
+  const marker = svg("marker", { id: "arrow", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 10, markerHeight: 10,
+                                 orient: "auto-start-reverse", markerUnits: "userSpaceOnUse" });
+  marker.append(svg("path", { d: "M0,0 L10,5 L0,10 z", class: "arrow-head" }));
+  defs.append(marker);
+
+  const layer = svg("g", { class: "graph-layer" });
+  const edgeLayer = svg("g", { class: "edges" });
+  const labelLayer = svg("g", { class: "edge-labels" });
+  const nodeLayer = svg("g", { class: "nodes" });
+  const edgeShapes = [];
+
+  for (const e of edges) {
+    const geo = edgeGeometry(e, bend.get(e.id), radius);
+    const path = svg("path", { d: geo.d, class: `edge ${e.state} ${e.status === "proposed" ? "vorschlag" : ""}`,
+                               "marker-end": "url(#arrow)" });
+    const title = svg("title");
+    title.textContent = `${names.get(e.source)} → ${e.kind} → ${names.get(e.target)} (${edgeStateText(e)})`;
+    path.append(title);
+    edgeLayer.append(path);
+    let label = null;
+    if (showLabels) {
+      label = svg("text", { x: geo.mid.x.toFixed(1), y: geo.mid.y.toFixed(1), class: "edge-label" });
+      label.textContent = e.kind;
+      labelLayer.append(label);
+    }
+    edgeShapes.push({ e, path, label });
+  }
+
+  const redrawEdges = (id) => {
+    for (const s of edgeShapes) {
+      if (s.e.source !== id && s.e.target !== id) continue;
+      const geo = edgeGeometry(s.e, bend.get(s.e.id), radius);
+      s.path.setAttribute("d", geo.d);
+      if (s.label) { s.label.setAttribute("x", geo.mid.x.toFixed(1)); s.label.setAttribute("y", geo.mid.y.toFixed(1)); }
+    }
+  };
+
+  const highlight = (id) => {
+    const near = new Set([id]);
+    for (const e of edges) if (e.source === id || e.target === id) { near.add(e.source); near.add(e.target); }
+    layer.classList.toggle("focused", id !== null);
+    for (const g of nodeLayer.children) g.classList.toggle("near", id !== null && near.has(Number(g.dataset.id)));
+    for (const s of edgeShapes) {
+      const on = id !== null && (s.e.source === id || s.e.target === id);
+      s.path.classList.toggle("near", on);
+      s.label?.classList.toggle("near", on);
+    }
+  };
+
+  for (const n of nodes) {
+    const p = graph.pos.get(n.id);
+    const g = svg("g", { class: `node ${n.status === "proposed" ? "vorschlag" : ""}`, tabindex: 0, role: "button",
+                         transform: `translate(${p.x.toFixed(1)},${p.y.toFixed(1)})` });
+    g.dataset.id = String(n.id);
+    const chapters = n.chapters === 1 ? "1 Kapitel" : `${n.chapters} Kapiteln`;
+    const rel = n.degree === 1 ? "1 Beziehung" : `${n.degree} Beziehungen`;
+    g.setAttribute("aria-label", `${n.name}${n.status === "proposed" ? " (Vorschlag)" : ""}, in ${chapters}, ${rel}. Öffnet die Figur.`);
+    g.append(svg("circle", { r: radius.get(n.id).toFixed(1) }));
+    const text = svg("text", { y: (radius.get(n.id) + 15).toFixed(1), class: "node-label" });
+    text.textContent = n.name;
+    g.append(text);
+
+    let drag = null;
+    g.addEventListener("pointerdown", (evt) => {
+      if (evt.button !== 0) return;
+      evt.stopPropagation();
+      g.setPointerCapture(evt.pointerId);
+      const pt = svgPoint(evt);
+      drag = { sx: pt.x, sy: pt.y, px: p.x, py: p.y, moved: false };
+    });
+    g.addEventListener("pointermove", (evt) => {
+      if (!drag) return;
+      const pt = svgPoint(evt);
+      const dx = (pt.x - drag.sx) / graph.view.k, dy = (pt.y - drag.sy) / graph.view.k;
+      if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+      p.x = drag.px + dx; p.y = drag.py + dy;
+      g.setAttribute("transform", `translate(${p.x.toFixed(1)},${p.y.toFixed(1)})`);
+      redrawEdges(n.id);
+    });
+    g.addEventListener("pointerup", () => {
+      const click = drag && !drag.moved;
+      drag = null;
+      if (click) openFigureFromGraph(n.id);
+    });
+    g.addEventListener("keydown", (evt) => {
+      if (evt.key === "Enter" || evt.key === " ") { evt.preventDefault(); openFigureFromGraph(n.id); }
+    });
+    g.addEventListener("pointerenter", () => highlight(n.id));
+    g.addEventListener("pointerleave", () => highlight(null));
+    g.addEventListener("focus", () => highlight(n.id));
+    g.addEventListener("blur", () => highlight(null));
+    nodeLayer.append(g);
+  }
+
+  layer.append(edgeLayer, labelLayer, nodeLayer);
+  box.replaceChildren(defs, layer);
+  applyView();
+}
+
+function fillGraphTable() {
+  const { nodes, edges } = graph.data;
+  const names = new Map(nodes.map((n) => [n.id, n.name]));
+  const body = $("graph-table");
+  if (!edges.length) { emptyRow(body, "Keine Beziehungen in diesem Stand."); return; }
+  const rows = [...edges].sort((a, b) => names.get(a.source).localeCompare(names.get(b.source), "de")
+                                       || names.get(a.target).localeCompare(names.get(b.target), "de"));
+  body.replaceChildren(...rows.map((e) => {
+    const tr = document.createElement("tr");
+    tr.append(el("td", names.get(e.source)), el("td", e.kind), el("td", names.get(e.target)),
+              el("td", `${e.state === "aktiv" ? "besteht" : "vergangen"} (${edgeStateText(e)})`),
+              el("td", `${STATUS_LABEL[e.status] || e.status}${e.origin === "autor" ? ", von Hand" : ""}`));
+    return tr;
+  }));
+}
+
+function graphSummary() {
+  const { nodes, edges, chapters, until } = graph.data;
+  const chapter = chapters.find((c) => c.ordinal === until);
+  const where = chapter ? `Bis Kapitel ${until} „${chapter.title}“` : "Ganzes Buch";
+  if (!edges.length && !nodes.length) {
+    const hint = $("graph-proposed").checked ? "" : " „auch Vorschläge“ zeigt, was das Modell gefunden hat.";
+    return `${where}: noch keine bestätigten Beziehungen.${hint}`;
+  }
+  const past = edges.filter((e) => e.state === "vergangen").length;
+  const figs = nodes.length === 1 ? "1 Figur" : `${de(nodes.length)} Figuren`;
+  const rels = edges.length === 1 ? "1 Beziehung" : `${de(edges.length)} Beziehungen`;
+  return `${where}: ${figs}, ${rels}${past ? `, davon ${de(past)} vergangen` : ""}.`;
+}
+
+async function loadGraph() {
+  const slider = $("graph-until");
+  const params = new URLSearchParams();
+  if (graph.data) params.set("until", slider.value);
+  if ($("graph-proposed").checked) params.set("proposed", "true");
+  if ($("graph-isolated").checked) params.set("isolated", "true");
+  try {
+    const data = await getJson(`api/graph?${params}`);
+    graph.data = data;
+    const last = data.chapters.length ? data.chapters[data.chapters.length - 1].ordinal : 1;
+    slider.min = data.chapters.length ? String(data.chapters[0].ordinal) : "1";
+    slider.max = String(last);
+    slider.value = String(data.until || last);
+    slider.disabled = data.chapters.length < 2;
+    const chapter = data.chapters.find((c) => c.ordinal === data.until);
+    $("graph-until-label").textContent = chapter ? `${chapter.ordinal}: ${chapter.title}` : "–";
+    slider.setAttribute("aria-valuetext", chapter ? `Kapitel ${chapter.ordinal}, ${chapter.title}` : "kein Kapitel");
+    const known = graph.pos.size;
+    const fresh = seedPositions(data.nodes, data.edges);
+    if (fresh) simulate(data.nodes, data.edges, known ? Math.min(1, 0.3 + fresh / data.nodes.length) : 1);
+    drawGraph();
+    if (!graph.moved) fitGraph();
+    fillGraphTable();
+    $("graph-summary").textContent = graphSummary();
+    $("graph-summary").className = "summary";
+  } catch (e) {
+    warn($("graph-summary"), `Graph nicht lesbar: ${e.message}`);
+  }
+}
+
+function setupGraph() {
+  const box = $("graph");
+  $("graph-until").addEventListener("input", () => {
+    const c = graph.data?.chapters.find((ch) => ch.ordinal === Number($("graph-until").value));
+    if (c) $("graph-until-label").textContent = `${c.ordinal}: ${c.title}`;
+    clearTimeout(graph.timer);
+    graph.timer = setTimeout(loadGraph, 150);
+  });
+  for (const id of ["graph-proposed", "graph-isolated"]) $(id).addEventListener("change", loadGraph);
+  $("graph-labels").addEventListener("change", () => graph.data && drawGraph());
+  $("graph-fit").addEventListener("click", () => { graph.moved = false; fitGraph(); });
+
+  let pan = null;
+  box.addEventListener("pointerdown", (evt) => {
+    if (evt.button !== 0) return;
+    box.setPointerCapture(evt.pointerId);
+    const pt = svgPoint(evt);
+    pan = { sx: pt.x, sy: pt.y, x: graph.view.x, y: graph.view.y };
+    box.classList.add("panning");
+  });
+  box.addEventListener("pointermove", (evt) => {
+    if (!pan) return;
+    const pt = svgPoint(evt);
+    graph.moved = true;
+    graph.view.x = pan.x + pt.x - pan.sx;
+    graph.view.y = pan.y + pt.y - pan.sy;
+    applyView();
+  });
+  const endPan = () => { pan = null; box.classList.remove("panning"); };
+  box.addEventListener("pointerup", endPan);
+  box.addEventListener("pointercancel", endPan);
+  box.addEventListener("wheel", (evt) => {
+    evt.preventDefault();
+    graph.moved = true;
+    const pt = svgPoint(evt);
+    const { x, y, k } = graph.view;
+    const nk = Math.max(0.2, Math.min(4, k * Math.exp(-evt.deltaY * 0.0015)));
+    graph.view = { k: nk, x: pt.x - (pt.x - x) * nk / k, y: pt.y - (pt.y - y) * nk / k };
+    applyView();
+  }, { passive: false });
+}
+
+// --- Ansichten: über die Adresse (#suche, #figuren, #beziehungen), damit Zurück und Lesezeichen funktionieren ----
 
 function showView() {
-  const view = location.hash === "#figuren" ? "figures" : "search";
+  const views = { "#figuren": "figures", "#beziehungen": "graph" };
+  const view = views[location.hash] || "search";
   for (const node of document.querySelectorAll("[data-view]")) node.hidden = node.dataset.view !== view;
   for (const a of document.querySelectorAll("[data-nav]")) {
     if (a.dataset.nav === view) a.setAttribute("aria-current", "page");
@@ -1053,11 +1414,13 @@ function showView() {
   }
   if (view === "figures") openFigures();
   else clearTimeout(bibleTimer);
+  if (view === "graph") loadGraph();
 }
 
 setupSearch();
 setupImport();
 setupFigures();
+setupGraph();
 window.addEventListener("hashchange", showView);
 showView();
 loadStatus();
