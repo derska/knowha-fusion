@@ -1121,39 +1121,39 @@ function simulate(nodes, edges, alpha) {
   }
 }
 
-// Mehrere Beziehungen zwischen denselben zwei Figuren werden zu Bögen aufgefächert
-function edgeBends(edges) {
-  const groups = new Map();
+// Je Figurenpaar eine Linie, gleich wie viele Beziehungen es gibt; Pfeilspitzen an den Enden, auf die eine
+// Beziehung zeigt. Gestrichelt nur, wenn alle vergangen sind; blass nur, wenn alle bloß Vorschläge sind.
+function bundleEdges(edges) {
+  const pairs = new Map();
   for (const e of edges) {
-    const key = e.source < e.target ? `${e.source}-${e.target}` : `${e.target}-${e.source}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(e);
+    const [source, target] = e.source < e.target ? [e.source, e.target] : [e.target, e.source];
+    const key = `${source}-${target}`;
+    if (!pairs.has(key)) pairs.set(key, { key, source, target, forward: false, backward: false, rels: [] });
+    const pair = pairs.get(key);
+    if (e.source === source) pair.forward = true; else pair.backward = true;
+    pair.rels.push(e);
   }
-  const bend = new Map();
-  for (const list of groups.values()) {
-    list.forEach((e, i) => {
-      let b = (i - (list.length - 1) / 2) * 36;
-      if (e.source > e.target) b = -b;  // gleiche Seite unabhängig von der Richtung
-      bend.set(e.id, b);
-    });
+  for (const pair of pairs.values()) {
+    pair.rels.sort((x, y) => (x.state === y.state ? 0 : x.state === "aktiv" ? -1 : 1)
+                             || (x.status === y.status ? 0 : x.status === "confirmed" ? -1 : 1)
+                             || x.kind.localeCompare(y.kind, "de"));
+    pair.state = pair.rels.some((e) => e.state === "aktiv") ? "aktiv" : "vergangen";
+    pair.proposed = pair.rels.every((e) => e.status === "proposed");
+    pair.label = pair.rels.length > 1 ? `${pair.rels[0].kind} +${pair.rels.length - 1}` : pair.rels[0].kind;
   }
-  return bend;
+  return [...pairs.values()];
 }
 
-function edgeGeometry(e, bend, radius) {
-  const a = graph.pos.get(e.source), b = graph.pos.get(e.target);
+function lineGeometry(pair, radius) {
+  const a = graph.pos.get(pair.source), b = graph.pos.get(pair.target);
   const dx = b.x - a.x, dy = b.y - a.y;
   const d = Math.hypot(dx, dy) || 1;
-  const c = { x: (a.x + b.x) / 2 - bend * dy / d, y: (a.y + b.y) / 2 + bend * dx / d };
-  const toward = (from, to, r) => {
-    const ux = to.x - from.x, uy = to.y - from.y;
-    const l = Math.hypot(ux, uy) || 1;
-    return { x: from.x + r * ux / l, y: from.y + r * uy / l };
-  };
-  const s = toward(a, c, radius.get(e.source));
-  const t = toward(b, c, radius.get(e.target) + 3);
-  const mid = { x: 0.25 * s.x + 0.5 * c.x + 0.25 * t.x, y: 0.25 * s.y + 0.5 * c.y + 0.25 * t.y };
-  return { d: `M${s.x.toFixed(1)},${s.y.toFixed(1)} Q${c.x.toFixed(1)},${c.y.toFixed(1)} ${t.x.toFixed(1)},${t.y.toFixed(1)}`, mid };
+  const ra = radius.get(pair.source) + (pair.backward ? 3 : 0);
+  const rb = radius.get(pair.target) + (pair.forward ? 3 : 0);
+  const s = { x: a.x + ra * dx / d, y: a.y + ra * dy / d };
+  const t = { x: b.x - rb * dx / d, y: b.y - rb * dy / d };
+  return { d: `M${s.x.toFixed(1)},${s.y.toFixed(1)} L${t.x.toFixed(1)},${t.y.toFixed(1)}`,
+           mid: { x: (s.x + t.x) / 2, y: (s.y + t.y) / 2 } };
 }
 
 function applyView() {
@@ -1230,7 +1230,7 @@ function drawGraph() {
   const { nodes, edges } = graph.data;
   const names = new Map(nodes.map((n) => [n.id, n.name]));
   const radius = new Map(nodes.map((n) => [n.id, nodeRadius(n)]));
-  const bend = edgeBends(edges);
+  const pairs = bundleEdges(edges);
   const showLabels = $("graph-labels").checked;
 
   const defs = svg("defs");
@@ -1245,27 +1245,29 @@ function drawGraph() {
   const nodeLayer = svg("g", { class: "nodes" });
   const edgeShapes = [];
 
-  for (const e of edges) {
-    const geo = edgeGeometry(e, bend.get(e.id), radius);
-    const path = svg("path", { d: geo.d, class: `edge ${e.state} ${e.status === "proposed" ? "vorschlag" : ""}`,
-                               "marker-end": "url(#arrow)" });
+  for (const pair of pairs) {
+    const geo = lineGeometry(pair, radius);
+    const path = svg("path", { d: geo.d, class: `edge ${pair.state} ${pair.proposed ? "vorschlag" : ""}` });
+    if (pair.forward) path.setAttribute("marker-end", "url(#arrow)");
+    if (pair.backward) path.setAttribute("marker-start", "url(#arrow)");
     const title = svg("title");
-    title.textContent = `${names.get(e.source)} → ${e.kind} → ${names.get(e.target)} (${edgeStateText(e)})`;
+    title.textContent = pair.rels.map((e) => `${names.get(e.source)} → ${e.kind} → ${names.get(e.target)}`
+      + ` (${e.state === "aktiv" ? "besteht" : "vergangen"}${e.status === "proposed" ? ", Vorschlag" : ""}; ${edgeStateText(e)})`).join("\n");
     path.append(title);
     edgeLayer.append(path);
     let label = null;
     if (showLabels) {
       label = svg("text", { x: geo.mid.x.toFixed(1), y: geo.mid.y.toFixed(1), class: "edge-label" });
-      label.textContent = e.kind;
+      label.textContent = pair.label;
       labelLayer.append(label);
     }
-    edgeShapes.push({ e, path, label });
+    edgeShapes.push({ e: pair, path, label });
   }
 
   const redrawEdges = (id) => {
     for (const s of edgeShapes) {
       if (s.e.source !== id && s.e.target !== id) continue;
-      const geo = edgeGeometry(s.e, bend.get(s.e.id), radius);
+      const geo = lineGeometry(s.e, radius);
       s.path.setAttribute("d", geo.d);
       if (s.label) { s.label.setAttribute("x", geo.mid.x.toFixed(1)); s.label.setAttribute("y", geo.mid.y.toFixed(1)); }
     }
@@ -1382,7 +1384,7 @@ async function loadGraph() {
     slider.setAttribute("aria-valuetext", chapter ? `Kapitel ${chapter.ordinal}, ${chapter.title}` : "kein Kapitel");
     const known = graph.pos.size;
     const fresh = seedPositions(data.nodes, data.edges);
-    if (fresh) simulate(data.nodes, data.edges, known ? Math.min(1, 0.3 + fresh / data.nodes.length) : 1);
+    if (fresh) simulate(data.nodes, bundleEdges(data.edges), known ? Math.min(1, 0.3 + fresh / data.nodes.length) : 1);
     drawGraph();
     if (!graph.moved) fitGraph();
     fillGraphTable();
