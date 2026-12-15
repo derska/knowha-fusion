@@ -189,10 +189,16 @@
     <div id="graph-stage" class="graph-stage">
     <div class="graph-controls">
       <div class="graph-until">
+        <label for="graph-start">von Kapitel</label>
+        <input id="graph-start" type="range" min="1" max="1" value="1" step="1">
+        <output id="graph-start-label" for="graph-start"></output>
+      </div>
+      <div class="graph-until">
         <label for="graph-until">bis Kapitel</label>
         <input id="graph-until" type="range" min="1" max="1" value="1" step="1">
         <output id="graph-until-label" for="graph-until"></output>
       </div>
+      <button id="graph-all" type="button" class="btn secondary small">ganzes Buch</button>
       <label class="option"><input id="graph-proposed" type="checkbox"> auch Vorschläge</label>
       <label class="option"><input id="graph-isolated" type="checkbox"> auch Figuren ohne Beziehung</label>
       <label class="option"><input id="graph-labels" type="checkbox" checked> Art an den Linien</label>
@@ -212,8 +218,9 @@
     </div>
     <p class="hint small-text">Eine Figur ziehen verschiebt sie, die freie Fläche ziehen verschiebt alles, das Mausrad
       zoomt. Klick oder Eingabetaste auf einer Figur öffnet sie in „Figuren“. „Vollbild“ zeigt den Graphen
-      bildschirmfüllend, Esc beendet es. Der Regler zeigt den Stand bis zu einem
-      Kapitel: Was erst später beginnt, fehlt noch.</p>
+      bildschirmfüllend, Esc beendet es. Die Regler wählen einen Kapitelbereich: Gezeigt
+      werden die Beziehungen, die in diesen Kapiteln vorkommen, im Stand am Ende des Bereichs. Was erst später
+      beginnt, fehlt noch. Von Hand eingetragene Beziehungen ohne Kapitel gelten immer.</p>
     <details class="tips">
       <summary>Als Tabelle</summary>
       <div class="table-wrap">

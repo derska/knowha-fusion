@@ -1521,12 +1521,16 @@ function fillGraphTable() {
 }
 
 function graphSummary() {
-  const { nodes, edges, chapters, until } = graph.data;
+  const { nodes, edges, chapters, start, until } = graph.data;
   const chapter = chapters.find((c) => c.ordinal === until);
-  const where = chapter ? `Bis Kapitel ${until} „${chapter.title}“` : "Ganzes Buch";
+  const from = chapters.find((c) => c.ordinal === start);
+  let where = chapter ? `Bis Kapitel ${until} „${chapter.title}“` : "Ganzes Buch";
+  if (chapter && from && from !== chapters[0]) {
+    where = start === until ? `Kapitel ${until} „${chapter.title}“` : `Kapitel ${start}–${until} („${from.title}“ bis „${chapter.title}“)`;
+  }
   if (!edges.length && !nodes.length) {
-    const hint = $("graph-proposed").checked ? "" : " „auch Vorschläge“ zeigt, was das Modell gefunden hat.";
-    return `${where}: noch keine bestätigten Beziehungen.${hint}`;
+    if ($("graph-proposed").checked) return `${where}: keine Beziehungen.`;
+    return `${where}: noch keine bestätigten Beziehungen. „auch Vorschläge“ zeigt, was das Modell gefunden hat.`;
   }
   const past = edges.filter((e) => e.state === "vergangen").length;
   const figs = nodes.length === 1 ? "1 Figur" : `${de(nodes.length)} Figuren`;
@@ -1534,23 +1538,33 @@ function graphSummary() {
   return `${where}: ${figs}, ${rels}${past ? `, davon ${de(past)} vergangen` : ""}.`;
 }
 
+function setChapterSlider(slider, label, chapters, value) {
+  slider.min = chapters.length ? String(chapters[0].ordinal) : "1";
+  slider.max = chapters.length ? String(chapters[chapters.length - 1].ordinal) : "1";
+  slider.value = String(value);
+  slider.disabled = chapters.length < 2;
+  showChapterLabel(slider, label, chapters);
+}
+
+function showChapterLabel(slider, label, chapters) {
+  const c = chapters.find((ch) => ch.ordinal === Number(slider.value));
+  label.textContent = c ? `${c.ordinal}: ${c.title}` : "–";
+  slider.setAttribute("aria-valuetext", c ? `Kapitel ${c.ordinal}, ${c.title}` : "kein Kapitel");
+}
+
 async function loadGraph() {
-  const slider = $("graph-until");
   const params = new URLSearchParams();
-  if (graph.data) params.set("until", slider.value);
+  if (graph.data) {
+    params.set("start", $("graph-start").value);
+    params.set("until", $("graph-until").value);
+  }
   if ($("graph-proposed").checked) params.set("proposed", "true");
   if ($("graph-isolated").checked) params.set("isolated", "true");
   try {
     const data = await getJson(`api/graph?${params}`);
     graph.data = data;
-    const last = data.chapters.length ? data.chapters[data.chapters.length - 1].ordinal : 1;
-    slider.min = data.chapters.length ? String(data.chapters[0].ordinal) : "1";
-    slider.max = String(last);
-    slider.value = String(data.until || last);
-    slider.disabled = data.chapters.length < 2;
-    const chapter = data.chapters.find((c) => c.ordinal === data.until);
-    $("graph-until-label").textContent = chapter ? `${chapter.ordinal}: ${chapter.title}` : "–";
-    slider.setAttribute("aria-valuetext", chapter ? `Kapitel ${chapter.ordinal}, ${chapter.title}` : "kein Kapitel");
+    setChapterSlider($("graph-start"), $("graph-start-label"), data.chapters, data.start || 1);
+    setChapterSlider($("graph-until"), $("graph-until-label"), data.chapters, data.until || 1);
     const known = graph.pos.size;
     const fresh = seedPositions(data.nodes, data.edges);
     if (fresh) simulate(data.nodes, bundleEdges(data.edges), known ? Math.min(1, 0.3 + fresh / data.nodes.length) : 1);
@@ -1566,11 +1580,25 @@ async function loadGraph() {
 
 function setupGraph() {
   const box = $("graph");
-  $("graph-until").addEventListener("input", () => {
-    const c = graph.data?.chapters.find((ch) => ch.ordinal === Number($("graph-until").value));
-    if (c) $("graph-until-label").textContent = `${c.ordinal}: ${c.title}`;
-    clearTimeout(graph.timer);
-    graph.timer = setTimeout(loadGraph, 150);
+  // Zwei Regler für den Kapitelbereich; wer über den anderen hinaus geschoben wird, nimmt ihn mit
+  const range = (moved, other, keepOrder) => {
+    $(moved).addEventListener("input", () => {
+      if (!graph.data) return;
+      const a = $(moved), b = $(other);
+      if (keepOrder(Number(a.value), Number(b.value))) b.value = a.value;
+      showChapterLabel($("graph-start"), $("graph-start-label"), graph.data.chapters);
+      showChapterLabel($("graph-until"), $("graph-until-label"), graph.data.chapters);
+      clearTimeout(graph.timer);
+      graph.timer = setTimeout(loadGraph, 150);
+    });
+  };
+  range("graph-start", "graph-until", (start, until) => start > until);
+  range("graph-until", "graph-start", (until, start) => until < start);
+  $("graph-all").addEventListener("click", () => {
+    if (!graph.data) return;
+    $("graph-start").value = $("graph-start").min;
+    $("graph-until").value = $("graph-until").max;
+    loadGraph();
   });
   for (const id of ["graph-proposed", "graph-isolated"]) $(id).addEventListener("change", loadGraph);
   $("graph-labels").addEventListener("change", () => graph.data && drawGraph());

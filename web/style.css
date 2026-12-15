@@ -831,6 +831,7 @@ h3 {
   gap: 0.5rem;
   flex: 1 1 100%;
 }
+.graph-until label { flex: 0 0 6.5rem; }
 .graph-until input[type="range"] {
   flex: 1 1 12rem;
   accent-color: var(--accent);

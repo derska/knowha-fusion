@@ -225,9 +225,11 @@ def figures(conn: Conn, status: Literal["open", "all", "proposed", "confirmed", 
 
 
 @router.get("/graph")
-def graph(conn: Conn, until: int | None = None, proposed: bool = False, isolated: bool = False) -> dict[str, Any]:
-    """Figuren und Beziehungen im Stand bis Kapitel until (Kapitelnummer; ohne Angabe: ganzes Buch)."""
-    return graph_data(conn, until=until, include_proposed=proposed, include_isolated=isolated)
+def graph(conn: Conn, start: int | None = None, until: int | None = None, proposed: bool = False,
+          isolated: bool = False) -> dict[str, Any]:
+    """Figuren und Beziehungen in den Kapiteln start bis until (Kapitelnummern; ohne Angabe: ganzes Buch), im Stand
+    bei Kapitel until."""
+    return graph_data(conn, start=start, until=until, include_proposed=proposed, include_isolated=isolated)
 
 
 @router.get("/figures/{figure_id}")

@@ -864,8 +864,26 @@ def test_graph_manual_relation_without_chapter_is_always_active_and_isolated_fig
     assert with_isolated["Jonte Matthiesen"]["degree"] == 0 and with_isolated["Jonte Matthiesen"]["chapters"] == 3
 
 
+def test_graph_chapter_range_shows_what_happens_there(conn):
+    from app.bible.graph import graph_data
+    read(conn)
+    kinds = lambda g: sorted(e["kind"] for e in g["edges"])  # noqa: E731
+    assert kinds(graph_data(conn, include_proposed=True)) == ["Onkel", "Schuldner"]
+    g = graph_data(conn, start=2, until=3, include_proposed=True)
+    assert (g["start"], g["until"]) == (2, 3) and kinds(g) == ["Schuldner"]  # „Onkel“ nur in Kapitel 1 belegt
+    assert kinds(graph_data(conn, start=2, until=2, include_proposed=True)) == []
+    isolated = {n["name"]: n["chapters"] for n in graph_data(conn, start=2, until=2, include_proposed=True,
+                                                             include_isolated=True)["nodes"]}
+    assert isolated == {"Ilka Brenner": 1, "Jonte Matthiesen": 1}  # nur wer in Kapitel 2 vorkommt, Kapitel im Bereich
+    store.create_relation(conn, figure_id(conn, "Dr. Hansen"), figure_id(conn, "Ilka"), "Arzt")
+    assert kinds(graph_data(conn, start=2, until=2, include_proposed=True)) == ["Arzt"]  # ohne Kapitel: immer
+    assert graph_data(conn, start=3, until=1)["start"] == 1  # Anfang nach dem Ende: auf das Ende begrenzt
+
+
 def test_api_graph(client):
     run_and_wait(client)
     g = client.get("/api/graph", params={"proposed": "true", "until": 1}).json()
     assert g["until"] == 1 and [e["kind"] for e in g["edges"]] == ["Onkel"]
     assert client.get("/api/graph", params={"until": 99}).json()["until"] == 3
+    g = client.get("/api/graph", params={"proposed": "true", "start": 3, "until": 3}).json()
+    assert g["start"] == 3 and [e["kind"] for e in g["edges"]] == ["Schuldner"]
