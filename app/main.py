@@ -6,6 +6,7 @@ Start (Entwicklung): uv run uvicorn app.main:app --reload
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -26,7 +27,10 @@ from app.bible.job import BibleJob
 from app.config import REPO_ROOT, Settings, get_settings
 from app.importer.sync import NoChaptersError, import_bytes
 from app.llm.client import LLMClient, LLMError, server_health
+from app.search.embed import MODEL_NAME, BgeM3, Embedder, download_model, model_present
+from app.search.embed_job import EmbedJob
 from app.search.passages import MAX_LIMIT, QueryError, search_passages
+from app.search.vectors import Semantic, VectorIndex, counts as embedding_counts
 
 # Obergrenze für hochgeladene Exporte. Das Manuskript hat rund 0,8 MB; das Vielfache lässt Raum zum Wachsen.
 MAX_UPLOAD_BYTES = 20 * 2**20
@@ -103,11 +107,38 @@ def ask(request: Request, conn: Conn, q: Question) -> dict[str, Any]:
     except LLMError as exc:
         raise HTTPException(status_code=503, detail=f"Sprachmodell: {exc}") from None
     try:
-        return answer_question(conn, client, model=settings.llm_model, question=q.question, until=q.until)
+        return answer_question(conn, client, model=settings.llm_model, question=q.question, until=q.until,
+                               semantic=_semantic(request))
     except QueryError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     except AnswerError as exc:
         raise HTTPException(status_code=502, detail=f"Sprachmodell: {exc}") from None
+
+
+def _semantic(request: Request) -> Semantic | None:
+    """Bedeutungssuche, sobald das Modell da ist; sonst nur die Wortsuche."""
+    holder: SharedEmbedder = request.app.state.embedder
+    return Semantic(holder, request.app.state.vector_index) if holder.ready() else None
+
+
+@router.get("/embeddings")
+def embeddings(request: Request, conn: Conn) -> dict[str, Any]:
+    """Stand der Bedeutungssuche: wie viele Stücke eingebettet sind, ob das Modell da ist, laufender Lauf."""
+    return {"model": MODEL_NAME, "model_present": request.app.state.embedder.ready(),
+            "chunks": embedding_counts(conn, MODEL_NAME), "job": request.app.state.embed_job.snapshot()}
+
+
+@router.post("/embeddings/run")
+def embeddings_run(request: Request) -> dict[str, Any]:
+    if not request.app.state.embed_job.start():
+        raise HTTPException(status_code=409, detail="Es läuft schon ein Einbettungslauf")
+    return request.app.state.embed_job.snapshot()
+
+
+@router.post("/embeddings/stop")
+def embeddings_stop(request: Request) -> dict[str, Any]:
+    request.app.state.embed_job.stop()
+    return request.app.state.embed_job.snapshot()
 
 
 @router.post("/import")
@@ -353,8 +384,36 @@ def _llm_factory(settings: Settings) -> Callable[[], ChatClient]:
     return make
 
 
-def create_app(settings: Settings | None = None, llm_factory: Callable[[], ChatClient] | None = None) -> FastAPI:
-    """llm_factory ersetzt in Tests den echten Client für strata."""
+class SharedEmbedder:
+    """Ein Embedding-Modell für den ganzen Prozess (Einbettungslauf und Fragen), erst bei Bedarf geladen: bge-m3
+    belegt rund 1 GB Arbeitsspeicher und soll nicht doppelt geladen werden."""
+
+    name = MODEL_NAME
+
+    def __init__(self, model_dir: Path, threads: int, factory: Callable[[], Embedder] | None = None) -> None:
+        self._model_dir = model_dir
+        self._factory = factory or (lambda: BgeM3(model_dir, threads))
+        self._injected = factory is not None
+        self._instance: Embedder | None = None
+        self._lock = threading.Lock()
+
+    def ready(self) -> bool:
+        return self._injected or model_present(self._model_dir)
+
+    def get(self) -> Embedder:
+        with self._lock:
+            if self._instance is None:
+                self._instance = self._factory()
+            return self._instance
+
+    def encode(self, texts: list[str]):
+        return self.get().encode(texts)
+
+
+def create_app(settings: Settings | None = None, llm_factory: Callable[[], ChatClient] | None = None,
+               embedder_factory: Callable[[], Embedder] | None = None) -> FastAPI:
+    """llm_factory ersetzt in Tests den echten Client für strata, embedder_factory das Embedding-Modell (dann ohne
+    Download)."""
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         s: Settings = app.state.settings
@@ -370,6 +429,10 @@ def create_app(settings: Settings | None = None, llm_factory: Callable[[], ChatC
     app.state.settings = s = settings or get_settings()
     app.state.llm_factory = llm_factory or _llm_factory(s)
     app.state.bible_job = BibleJob(s.db_path, app.state.llm_factory, s.llm_model)
+    app.state.embedder = SharedEmbedder(s.model_dir, s.embed_threads, embedder_factory)
+    app.state.vector_index = VectorIndex(MODEL_NAME)
+    app.state.embed_job = EmbedJob(s.db_path, s.model_dir, app.state.embedder.get, MODEL_NAME,
+                                   download=None if embedder_factory else download_model)
     app.include_router(router)
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
     return app

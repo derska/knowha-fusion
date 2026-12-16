@@ -259,6 +259,16 @@ Die Nummern bleiben erhalten, damit die Herkunft nachvollziehbar ist. Die Ticket
 3. **Schreiben:** Überarbeiten mit Diff → Kapitelentwurf → Blindvergleich → KH-009
 4. **Anbindung:** KH-102
 
+### Bedeutungssuche umgesetzt (2026-12-16)
+
+- **Modell:** `Xenova/bge-m3`, Datei `onnx/model_quantized.onnx` (int8, 570 MB) und `tokenizer.json`, feste Revision, SHA-256 geprüft (`app/search/embed.py`). Dichte Vektoren: CLS-Token, normiert, 1.024 Dimensionen.
+- **Neue Abhängigkeiten** (Regel 8): `onnxruntime` (Rechnen auf der CPU), `tokenizers` (Zerlegung in Tokens), `numpy` (Vektoren). Bewusst nicht `sentence-transformers` oder `torch`: mehrere GB, und `torch` 2.3 kann die GPU ohnehin nicht nutzen (KH-011); die GPU gehört strata. Kein `huggingface_hub`-Download im Code, sondern `urllib` mit Prüfsumme.
+- **Ablage und Suche** wie in Abschnitt 3 geplant: float16-BLOB in `chunk.embedding`, alle Vektoren als numpy-Matrix im Speicher, Skalarprodukt. Kein `sqlite-vec`, kein Vektorindex.
+- **Verschmelzung:** Wortsuche (FTS5, ODER, Absätze mit mehr Fragewörtern zuerst) und Bedeutungssuche (beste 40 Stücke, je Absatz das beste) als zwei Ranglisten, zusammengeführt mit Reciprocal Rank Fusion (k = 60). Reranker weiter nicht.
+- **Messung am Beispielroman** (33 Stücke, Windows-Rechner, 2 Threads): Einbetten 3,7 Stücke/s bzw. ≈ 580 Zeichen/s, Modell laden 1,8 s, Frage einbetten 20–30 ms. Ähnlichkeit passender Absätze 0,53–0,67, eines fremden Themas („Zeppelin“) ≤ 0,38; daraus die Mindestähnlichkeit 0,45. „Rettung aus dem Meer?“ findet nur mit Bedeutungssuche die Stelle „aus dem Wasser gezogen“. Für ein Urteil ist der Beispielroman zu klein: Die Wortsuche findet dort fast alles, weil fast jeder Absatz einen der Hauptnamen enthält.
+- **Speicher:** App-Prozess mit geladenem Modell ≈ 1,2 GB belegt, ≈ 1,8 GB reserviert. Die Grenze im k3s-Manifest war 1 GiB und ist jetzt 3 GiB. Auf dem Server sind laut Nachtrag oben ≈ 11 GB frei.
+- **Offen:** Einbettungsdauer auf dem Server (CPU-Grenze im Pod: 2 Kerne, strata rechnet daneben), Nutzen und Schwelle am echten Manuskript, Bedeutungssuche in der Passagensuche.
+
 ## Offene Punkte
 
 - **strata** (geklärt, siehe Abschnitt 4): keine Embeddings, JSON-Schema funktioniert, GPU voll belegt. Offen: Prefill-Geschwindigkeit bei langem Kontext und freier RAM (`free -h`).

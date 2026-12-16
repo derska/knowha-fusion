@@ -1048,6 +1048,43 @@ function openFigures() {
 
 let askCount = 0;
 let askUntilFilled = false;
+const SOURCE_LABEL = { wort: "Wort", bedeutung: "Bedeutung" };
+let embedTimer = null;
+
+// Stand der Bedeutungssuche; solange ein Lauf aktiv ist, alle 2 s neu
+async function loadEmbeddings() {
+  clearTimeout(embedTimer);
+  const state = $("embed-state");
+  try {
+    const e = await getJson("api/embeddings");
+    const { done, total, missing } = e.chunks;
+    const job = e.job;
+    const bar = $("embed-progress");
+    if (job.running && job.phase === "download") {
+      state.textContent = `Modell wird geladen, ${de(Math.round(job.downloaded / 1e6))} von ${de(Math.round(job.download_total / 1e6))} MB`;
+      bar.max = job.download_total; bar.value = job.downloaded; bar.hidden = false;
+    } else if (job.running) {
+      state.textContent = `wird eingebettet, ${de(job.done)} von ${de(job.total)} Stücken`;
+      bar.max = Math.max(1, job.total); bar.value = job.done; bar.hidden = false;
+    } else {
+      bar.hidden = true;
+      if (!total) state.textContent = "noch nichts importiert";
+      else if (!done) state.textContent = e.model_present ? "noch nicht eingebettet, nur Wortsuche"
+                                                          : "nicht eingerichtet, nur Wortsuche";
+      else if (missing) state.textContent = `${de(done)} von ${de(total)} Stücken eingebettet, ${de(missing)} fehlen (neu oder geändert)`;
+      else state.textContent = `eingerichtet, alle ${de(total)} Stücke eingebettet`;
+    }
+    $("embed-start").hidden = job.running;
+    $("embed-start").disabled = !job.running && total > 0 && !missing;
+    $("embed-stop").hidden = !job.running;
+    const errors = $("embed-errors");
+    errors.hidden = !job.errors.length;
+    errors.replaceChildren(...job.errors.map((t) => el("li", t)));
+    if (job.running && !$("view-ask").hidden) embedTimer = setTimeout(loadEmbeddings, 2000);
+  } catch (e) {
+    warn(state, `nicht lesbar: ${e.message}`);
+  }
+}
 
 async function fillAskUntil() {
   if (askUntilFilled) return;
@@ -1100,8 +1137,8 @@ function renderAnswer(res, passagesOnly) {
   if (!res.passages.length) {
     const note = el("div", null, "notice");
     note.append(el("p", "Die Suche hat keine passende Stelle gefunden, das Modell wurde nicht gefragt."),
-                el("p", `Gesucht wurde nach: ${res.terms.join(", ")}. Eine Frage mit den Wörtern, die im Text stehen, `
-                         + "findet oft mehr."));
+                el("p", `${res.terms.length ? `Gesucht wurde nach: ${res.terms.join(", ")}. ` : ""}`
+                         + "Eine Frage mit den Wörtern, die im Text stehen, findet oft mehr."));
     box.append(note);
     return box;
   }
@@ -1152,15 +1189,21 @@ function renderAnswer(res, passagesOnly) {
     const span = p.par_start === p.par_end ? `Absatz ${p.par_start}` : `Absätze ${p.par_start}–${p.par_end}`;
     li.append(el("p", `[${p.n}] Kapitel ${p.chapter_ordinal} „${p.chapter_title}“, ${span}`, "where"));
     p.paragraphs.forEach((text, i) => {
-      const hit = p.hit_paragraphs.includes(p.par_start + i);
-      li.append(el("p", text, hit ? "text hit" : "text"));
+      const n = p.par_start + i;
+      const hit = p.hit_paragraphs.includes(n);
+      const para = el("p", null, hit ? "text hit" : "text");
+      const src = (p.hit_sources || {})[String(n)];
+      if (hit && src) para.append(el("span", `${src.map((x) => SOURCE_LABEL[x] || x).join(" + ")} · `, "source"));
+      para.append(text);
+      li.append(para);
     });
     list.append(li);
   }
   read.append(list);
   box.append(read);
 
-  const meta = [`Suchwörter: ${res.terms.join(", ")}`];
+  const meta = [res.terms.length ? `Suchwörter: ${res.terms.join(", ")}` : "keine Suchwörter"];
+  meta.push(res.semantic ? "mit Bedeutungssuche" : "nur Wortsuche");
   if (res.truncated) meta.push("weitere Treffer passten nicht mehr in den Umfang");
   if (res.duration_ms) meta.push(`Modell ${de(Math.round(res.duration_ms / 1000))} s`);
   box.append(el("p", meta.join(" · "), "where meta"));
@@ -1204,6 +1247,14 @@ async function runAsk(passagesOnly) {
 }
 
 function setupAsk() {
+  $("embed-start").addEventListener("click", async () => {
+    try { await sendJson("api/embeddings/run", "POST"); } catch (e) { warn($("embed-state"), e.message); return; }
+    loadEmbeddings();
+  });
+  $("embed-stop").addEventListener("click", async () => {
+    try { await sendJson("api/embeddings/stop", "POST"); } catch (e) { /* Stand zeigt es */ }
+    loadEmbeddings();
+  });
   $("ask-form").addEventListener("submit", (evt) => { evt.preventDefault(); runAsk(false); });
   $("ask-passages").addEventListener("click", () => runAsk(true));
   $("ask-question").addEventListener("keydown", (evt) => {
@@ -1657,7 +1708,7 @@ function showView() {
   if (view === "figures") openFigures();
   else clearTimeout(bibleTimer);
   if (view === "graph") loadGraph();
-  if (view === "ask") fillAskUntil();
+  if (view === "ask") { fillAskUntil(); loadEmbeddings(); } else clearTimeout(embedTimer);
 }
 
 setupSearch();

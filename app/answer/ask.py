@@ -19,6 +19,7 @@ from app.bible.extract import ChatClient
 from app.bible.graph import graph_data
 from app.bible.quotes import locate
 from app.llm.client import LLMError, LLMResult
+from app.search.vectors import Semantic
 
 PROMPT_VERSION = "antwort-1"
 PURPOSE = "antwort"
@@ -166,14 +167,16 @@ def _log_call(conn: sqlite3.Connection, model: str, input_chars: int, result: LL
 
 
 def answer_question(conn: sqlite3.Connection, client: ChatClient | None, *, model: str, question: str,
-                    until: int | None = None) -> dict[str, Any]:
+                    until: int | None = None, semantic: Semantic | None = None) -> dict[str, Any]:
     """Findet die Stellen und fragt das Modell. Ohne gefundene Stelle wird das Modell nicht gefragt.
-    client darf None sein, wenn nur die Stellen gebraucht werden (dann answer None)."""
-    retrieval = retrieve(conn, question, until=until)
+    client darf None sein, wenn nur die Stellen gebraucht werden (dann answer None).
+    semantic: Bedeutungssuche, wenn eingerichtet."""
+    retrieval = retrieve(conn, question, until=until, semantic=semantic)
     figures, facts = bible_facts(conn, retrieval.figure_ids, until)
     result: dict[str, Any] = {
         "question": question.strip(), "until": until, "terms": retrieval.terms, "figures": figures, "facts": facts,
         "passages": [p.as_dict() for p in retrieval.passages], "truncated": retrieval.truncated,
+        "semantic": retrieval.semantic,
         "answer": None, "missing": None, "citations": [], "call_id": None, "duration_ms": None,
     }
     if not retrieval.passages or client is None:

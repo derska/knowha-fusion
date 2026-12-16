@@ -27,6 +27,15 @@ class Settings(BaseSettings):
     # Ablage für Datenbank und Exporte. Liegt nie im Repo (siehe .gitignore).
     data_dir: Path = REPO_ROOT / "data"
 
+    # Bedeutungssuche (bge-m3 auf der CPU). Ohne Angabe liegt das Modell unter <data_dir>/models/bge-m3 und wird
+    # beim ersten Einbetten heruntergeladen (≈ 590 MB). Threads klein halten: strata braucht die CPU auch.
+    embed_model_dir: Path | None = None
+    embed_threads: int = 2
+
+    @property
+    def model_dir(self) -> Path:
+        return self.embed_model_dir or self.data_dir / "models" / "bge-m3"
+
     @property
     def db_path(self) -> Path:
         return self.data_dir / "knowha.sqlite"

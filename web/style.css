@@ -1011,3 +1011,14 @@ body.graph-full-open .panel { -webkit-backdrop-filter: none; backdrop-filter: no
 .passage-list .text.hit { border-left: 3px solid var(--warn); padding-left: 0.6rem; margin-left: -0.85rem; }
 .passage-list li.flash { background: var(--mark-bg); transition: background 0.4s; }
 .answer .meta { margin-top: 0.75rem; }
+
+/* Bedeutungssuche: Stand und Quelle je Treffer */
+.embed-panel { margin-bottom: 1rem; }
+.embed-panel summary { color: var(--muted); }
+.embed-panel progress { width: 100%; margin-top: 0.5rem; }
+.passage-list .source {
+  font-family: var(--font-ui);
+  font-size: 0.8rem;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}

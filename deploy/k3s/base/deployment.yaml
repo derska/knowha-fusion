@@ -47,13 +47,14 @@ spec:
               port: 8000
             initialDelaySeconds: 15
             periodSeconds: 60
+          # Speicher: mit geladenem bge-m3 (Bedeutungssuche) gemessen ≈ 1,2 GB belegt, ≈ 1,8 GB reserviert
           resources:
             requests:
               cpu: "250m"
-              memory: "256Mi"
+              memory: "512Mi"
             limits:
               cpu: "2"
-              memory: "1Gi"
+              memory: "3Gi"
       volumes:
         - name: data
           persistentVolumeClaim:

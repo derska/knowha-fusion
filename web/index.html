@@ -107,6 +107,20 @@
       jede Aussage mit einem Zitat. Ob ein Zitat wirklich im Text steht, prüft die Anwendung; was sich nicht finden
       lässt, ist markiert. Findet die Suche nichts, wird das Modell gar nicht erst gefragt.</p>
 
+    <details id="embed-panel" class="preview embed-panel">
+      <summary>Bedeutungssuche: <span id="embed-state">wird geladen …</span></summary>
+      <p class="hint small-text">Zusätzlich zur Wortsuche findet die Bedeutungssuche Stellen, die der Frage dem Sinn
+        nach ähneln, auch mit anderen Wörtern („las den Brief“ zu „liest“). Dafür muss jedes Textstück einmal
+        eingebettet werden. Das läuft auf der CPU im Hintergrund, beim ganzen Manuskript rund eine Stunde; danach
+        nur noch geänderte Kapitel. Beim ersten Mal wird das Modell geladen (bge-m3, rund 590 MB).</p>
+      <progress id="embed-progress" max="1" value="0" hidden></progress>
+      <div class="actions">
+        <button id="embed-start" type="button" class="btn secondary small">Einbetten</button>
+        <button id="embed-stop" type="button" class="btn secondary small" hidden>Anhalten</button>
+      </div>
+      <ul id="embed-errors" class="warn-list" hidden></ul>
+    </details>
+
     <form id="ask-form" class="search">
       <label for="ask-question">Frage</label>
       <textarea id="ask-question" class="field ask-question" rows="2" maxlength="1000" required
@@ -130,10 +144,11 @@
       <p>Aus der Frage werden die wichtigen Wörter genommen (ohne „wer“, „wann“, „der“ und Ähnliches) und in jeder
         Wortform gesucht. Ein Absatz muss nicht alle Wörter enthalten; Absätze mit mehr Wörtern der Frage kommen
         zuerst. Kommt eine Figur aus der Story-Bibel in der Frage vor, werden auch ihre anderen Namen gesucht, und
-        ihre bestätigten Beziehungen gehen als Zusatzwissen mit. Bis zu zwölf Fundstellen mit je einem Absatz davor
-        und danach liest das Modell.</p>
-      <p>Grenzen: Die Suche findet Wörter, keine Bedeutungen. Unregelmäßige Formen („las“ zu „lesen“) und
-        Umschreibungen findet sie nicht. Fehlt etwas, hilft oft eine Frage mit den Wörtern, die im Text stehen.
+        ihre bestätigten Beziehungen gehen als Zusatzwissen mit. Ist die Bedeutungssuche eingerichtet, kommen
+        Absätze hinzu, die der Frage dem Sinn nach ähneln; bei jeder Fundstelle steht, welche Suche sie gefunden hat.
+        Bis zu zwölf Fundstellen mit je einem Absatz davor und danach liest das Modell.</p>
+      <p>Grenzen: Ohne Bedeutungssuche findet die Suche nur Wörter; unregelmäßige Formen („las“ zu „lesen“) und
+        Umschreibungen entgehen ihr. Fehlt etwas, hilft oft eine Frage mit den Wörtern, die im Text stehen.
         „Nur Stellen zeigen“ zeigt, was das Modell lesen würde, ohne es zu fragen.</p>
     </details>
   </section>
