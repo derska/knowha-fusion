@@ -1022,3 +1022,20 @@ body.graph-full-open .panel { -webkit-backdrop-filter: none; backdrop-filter: no
   color: var(--muted);
   letter-spacing: 0.02em;
 }
+
+/* --- Kapitel: Zusammenfassungen -------------------------------------------------------------- */
+
+.summary-list { list-style: none; margin: 1rem 0 0; padding: 0; }
+.summary-item { padding: 1rem 0; border-top: 1px solid var(--line); }
+.summary-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; }
+.summary-head h2 { margin: 0; font-size: 1.15rem; }
+.summary-item .where { margin: 0.2rem 0 0; font-size: 0.875rem; color: var(--muted); }
+.summary-text {
+  margin: 0.6rem 0 0;
+  max-width: 68ch;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.summary-area { display: block; width: 100%; margin-top: 0.6rem; line-height: 1.5; resize: vertical; }
+/* Zustand nicht nur über Farbe: der Text des Abzeichens sagt ihn */
+.badge.summary-check, .badge.summary-error { border-style: dashed; }

@@ -243,7 +243,7 @@ Die Nummern bleiben erhalten, damit die Herkunft nachvollziehbar ist. Die Ticket
 | KH-004 Kapitelbasierte Indizierung | übernehmen, ändern | SQLite statt Chroma. Hash je Kapitel, löschen und neu anlegen in einer Transaktion |
 | KH-005 Hybride Suche | übernehmen, vereinfachen | FTS5 in derselben Datei. Das Synchronisieren zweier Speicher entfällt |
 | KH-006 Retrieval-Pipeline | übernehmen, erweitern | dazu Zitatprüfung der Antwort (duke) und Kapitel-Filter |
-| KH-007 Kapitelzusammenfassungen | übernehmen, ändern | in der DB statt als Markdown-Dateien, in der Oberfläche bearbeitbar |
+| KH-007 Kapitelzusammenfassungen | übernehmen, ändern | in der DB statt als Markdown-Dateien, in der Oberfläche bearbeitbar. Umgesetzt 2026-12-16 (Tabelle `summary`, Ansicht „Kapitel“, als Quelle in den Antworten); das Kriterium „Testkatalog-Kategorie zusammenhang verbessert sich“ entfällt mit dem Katalog |
 | KH-008 Story-Bibel | übernehmen, ändern | Muster Vorschlag → Beleg → Bestätigung aus duke. Papyrus-Daten später als optionale Quelle |
 | KH-009 Gesprächsverlauf | übernehmen | unverändert (Could) |
 | KH-010 Betrieb, Modelle, GPU | übernehmen, ändern | strata statt LM Studio, Modellwahl mit Katalog, Messwerte für Abschnitt 4 |

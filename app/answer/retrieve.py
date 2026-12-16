@@ -54,6 +54,7 @@ STOPWORDS = frozenset("""
     hier dort da dann damals jetzt immer wieder eigentlich überhaupt genau
     tun tut tat getan macht machen machte gemacht
     eigentlich denn mal so
+    kapitel kap passiert geschieht
 """.split())
 
 

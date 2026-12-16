@@ -12,6 +12,7 @@
   <nav aria-label="Ansichten" class="views-nav">
     <a href="#suche" data-nav="search">Stellen suchen</a>
     <a href="#fragen" data-nav="ask">Fragen</a>
+    <a href="#kapitel" data-nav="summaries">Kapitel</a>
     <a href="#figuren" data-nav="figures">Figuren</a>
     <a href="#beziehungen" data-nav="graph">Beziehungen</a>
   </nav>
@@ -151,6 +152,31 @@
         Umschreibungen entgehen ihr. Fehlt etwas, hilft oft eine Frage mit den Wörtern, die im Text stehen.
         „Nur Stellen zeigen“ zeigt, was das Modell lesen würde, ohne es zu fragen.</p>
     </details>
+  </section>
+
+  <section class="view panel" id="view-summaries" data-view="summaries" aria-labelledby="summaries-title" hidden>
+    <h1 id="summaries-title">Kapitelzusammenfassungen</h1>
+    <p class="hint">Das lokale Sprachmodell fasst jedes Kapitel zusammen: Handlung, Figuren, Orte, Wendepunkte und,
+      wenn erkennbar, die Zeit. Du kannst jede Zusammenfassung bearbeiten; deine Fassung wird nie still ersetzt.
+      Ändert sich ein Kapitel, schreibt der nächste Lauf die Zusammenfassung des Modells neu, deine Fassung zeigt er
+      dir dagegen zum Prüfen. Die Antworten unter „Fragen“ nutzen die Zusammenfassungen für den Zusammenhang.</p>
+
+    <div class="preview bible-run">
+      <p id="summary-state" class="summary" aria-live="polite">wird geladen …</p>
+      <progress id="summary-progress" max="1" value="0" hidden></progress>
+      <div class="actions run-actions">
+        <label class="visually-hidden" for="summary-what">Was zusammengefasst werden soll</label>
+        <select id="summary-what" class="field">
+          <option value="">neue und geänderte Kapitel</option>
+          <option value="all">alle neu (außer deinen Fassungen)</option>
+        </select>
+        <button id="summary-start" type="button" class="btn">Zusammenfassen lassen</button>
+        <button id="summary-stop" type="button" class="btn secondary" hidden>Anhalten</button>
+      </div>
+      <ul id="summary-errors" class="warn-list" hidden></ul>
+    </div>
+
+    <ol id="summary-list" class="summary-list"></ol>
   </section>
 
   <section class="view panel" id="view-figures" data-view="figures" aria-labelledby="figures-title" hidden>

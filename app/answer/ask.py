@@ -19,14 +19,20 @@ from app.bible.extract import ChatClient
 from app.bible.graph import graph_data
 from app.bible.quotes import locate
 from app.llm.client import LLMError, LLMResult
+from app.search.passages import QueryError
 from app.search.vectors import Semantic
+from app.summary import store as summary_store
 
-PROMPT_VERSION = "antwort-1"
+PROMPT_VERSION = "antwort-2"  # 2: Kapitelzusammenfassungen als Quelle [K3]
 PURPOSE = "antwort"
 MAX_TOKENS = 12_000  # die Denkphase zählt mit
+# Kapitelübersicht im Prompt: bei 14 Kapiteln à ≈ 2.000 Zeichen passen alle; sonst die wichtigsten zuerst
+SUMMARY_MAX_CHARS = 30_000
+_CHAPTER_REF = re.compile(r"\bKap(?:itel|\.)?\s*(\d{1,3})\b", re.IGNORECASE)
 
 SYSTEM = """Du beantwortest Fragen des Autors zu seinem Roman. Grundlage sind nur die nummerierten Stellen aus dem
-Manuskript, die mitgeschickt werden, und die vom Autor bestätigten Angaben aus der Story-Bibel.
+Manuskript, die Kapitelübersicht (Zusammenfassungen der Kapitel) und die vom Autor bestätigten Angaben aus der
+Story-Bibel, soweit sie mitgeschickt werden.
 
 Regeln:
 - Antworte auf Deutsch, knapp und sachlich.
@@ -35,6 +41,9 @@ Regeln:
 - Setze hinter jede Aussage die Nummer der Stelle in eckigen Klammern, zum Beispiel [2] oder [1][4].
 - belege: für jede Stelle, auf die du dich stützt, ein wörtliches Zitat aus genau dieser Stelle, höchstens zwei
   Sätze, Zeichen für Zeichen übernommen.
+- Die Kapitelübersicht hilft bei Fragen zum Zusammenhang und zum Verlauf. Verweise auf eine Zusammenfassung mit
+  [K] und der Kapitelnummer, zum Beispiel [K3]. Zusammenfassungen sind kein Originaltext: Zitate in belege stammen
+  nur aus den Stellen. Steht dieselbe Angabe in einer Stelle, verweise auf die Stelle.
 - Angaben aus der Story-Bibel darfst du nutzen; kennzeichne sie mit (Story-Bibel). Sie haben keine Stellennummer
   und keinen Beleg.
 - Beantworten die Stellen die Frage nicht oder nur zum Teil, sag das in der Antwort deutlich und schreibe unter
@@ -87,15 +96,47 @@ def bible_facts(conn: sqlite3.Connection, figure_ids: list[int], until: int | No
     return [names[fid] for fid in asked], lines
 
 
-def build_prompt(question: str, retrieval: Retrieval, facts: list[str], until: int | None) -> str:
+def mentioned_chapters(question: str) -> list[int]:
+    """Kapitelnummern, die die Frage ausdrücklich nennt („Was passiert in Kapitel 7?“)."""
+    return sorted({int(m.group(1)) for m in _CHAPTER_REF.finditer(question)})
+
+
+def choose_summaries(available: list[dict[str, Any]], mentioned: list[int], passage_chapters: set[int],
+                     limit: int = SUMMARY_MAX_CHARS) -> list[dict[str, Any]]:
+    """Alle Zusammenfassungen, wenn sie ins Budget passen. Sonst zuerst die genannten Kapitel, dann die Kapitel der
+    Fundstellen, dann die übrigen in Buchreihenfolge, solange Platz ist. Ausgabe in Buchreihenfolge."""
+    if sum(len(s["text"]) for s in available) <= limit:
+        return available
+    def priority(s: dict[str, Any]) -> tuple[int, int]:
+        rank = 0 if s["ordinal"] in mentioned else 1 if s["chapter_id"] in passage_chapters else 2
+        return rank, s["ordinal"]
+    chosen, used = [], 0
+    for s in sorted(available, key=priority):
+        if used + len(s["text"]) > limit:
+            continue
+        chosen.append(s)
+        used += len(s["text"])
+    return sorted(chosen, key=lambda s: s["ordinal"])
+
+
+def build_prompt(question: str, retrieval: Retrieval, facts: list[str], until: int | None,
+                 summaries: list[dict[str, Any]] | None = None) -> str:
     parts = []
     if until is not None:
         parts.append(f"Es zählt nur der Stand der Geschichte bis einschließlich Kapitel {until}.")
     parts.append(f"Frage: {question.strip()}")
     if facts:
         parts.append("Story-Bibel (vom Autor bestätigt):\n" + "\n".join(f"- {f}" for f in facts))
-    parts.append("Stellen aus dem Manuskript:\n\n" + "\n\n".join(
-        p.header() + "\n" + "\n".join(p.paragraphs) for p in retrieval.passages))
+    if summaries:
+        parts.append("Kapitelübersicht (Zusammenfassungen, kein Originaltext):\n\n" + "\n\n".join(
+            f"[K{s['ordinal']}] Kapitel {s['ordinal']} „{s['title']}“"
+            + (" (Kapitel seither geändert, Zusammenfassung evtl. veraltet)" if s["stale"] else "")
+            + f"\n{s['text']}" for s in summaries))
+    if retrieval.passages:
+        parts.append("Stellen aus dem Manuskript:\n\n" + "\n\n".join(
+            p.header() + "\n" + "\n".join(p.paragraphs) for p in retrieval.passages))
+    else:
+        parts.append("Stellen aus dem Manuskript: keine gefunden.")
     return "\n\n".join(parts)
 
 
@@ -168,20 +209,32 @@ def _log_call(conn: sqlite3.Connection, model: str, input_chars: int, result: LL
 
 def answer_question(conn: sqlite3.Connection, client: ChatClient | None, *, model: str, question: str,
                     until: int | None = None, semantic: Semantic | None = None) -> dict[str, Any]:
-    """Findet die Stellen und fragt das Modell. Ohne gefundene Stelle wird das Modell nicht gefragt.
+    """Findet die Stellen und fragt das Modell. Ohne gefundene Stelle wird das Modell nicht gefragt, es sei denn, die
+    Frage nennt ein Kapitel, zu dem es eine Zusammenfassung gibt („Was passiert in Kapitel 7?“).
     client darf None sein, wenn nur die Stellen gebraucht werden (dann answer None).
     semantic: Bedeutungssuche, wenn eingerichtet."""
-    retrieval = retrieve(conn, question, until=until, semantic=semantic)
+    mentioned = [n for n in mentioned_chapters(question) if until is None or n <= until]
+    available = summary_store.for_answers(conn, until)
+    named = [s for s in available if s["ordinal"] in mentioned]
+    try:
+        retrieval = retrieve(conn, question, until=until, semantic=semantic)
+    except QueryError:
+        if not named:
+            raise
+        retrieval = Retrieval(terms=[], figure_ids=[], passages=[])
     figures, facts = bible_facts(conn, retrieval.figure_ids, until)
+    chosen = choose_summaries(available, mentioned, {p.chapter_id for p in retrieval.passages})
     result: dict[str, Any] = {
         "question": question.strip(), "until": until, "terms": retrieval.terms, "figures": figures, "facts": facts,
         "passages": [p.as_dict() for p in retrieval.passages], "truncated": retrieval.truncated,
         "semantic": retrieval.semantic,
+        "summaries": [{"ordinal": s["ordinal"], "title": s["title"], "text": s["text"], "stale": s["stale"]}
+                      for s in chosen],
         "answer": None, "missing": None, "citations": [], "call_id": None, "duration_ms": None,
     }
-    if not retrieval.passages or client is None:
+    if (not retrieval.passages and not named) or client is None:
         return result
-    prompt = build_prompt(question, retrieval, facts, until)
+    prompt = build_prompt(question, retrieval, facts, until, chosen)
     try:
         reply = client.chat(SYSTEM, prompt, max_tokens=MAX_TOKENS, json_schema=SCHEMA, schema_name="antwort")
     except LLMError as exc:

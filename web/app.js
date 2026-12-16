@@ -1102,7 +1102,7 @@ async function fillAskUntil() {
 function referencedText(text, anchor) {
   const frag = document.createDocumentFragment();
   let pos = 0;
-  for (const m of text.matchAll(/\[(\d+)\]/g)) {
+  for (const m of text.matchAll(/\[(K?\d+)\]/g)) {
     frag.append(text.slice(pos, m.index));
     const a = el("a", m[0], "ref");
     a.href = `#${anchor(m[1])}`;
@@ -1128,13 +1128,14 @@ function chapterPlace(ordinal, title, paragraph) {
 
 function renderAnswer(res, passagesOnly) {
   const k = ++askCount;
-  const anchor = (n) => `antwort-${k}-stelle-${n}`;
+  const anchor = (n) => (String(n).startsWith("K") ? `antwort-${k}-kapitel-${String(n).slice(1)}`
+                                                   : `antwort-${k}-stelle-${n}`);
   const box = el("article", null, "answer");
   const head = el("h2", res.question);
   box.append(head);
   if (res.until) box.append(el("p", `Stand bis Kapitel ${res.until}`, "where"));
 
-  if (!res.passages.length) {
+  if (!res.passages.length && !res.answer) {
     const note = el("div", null, "notice");
     note.append(el("p", "Die Suche hat keine passende Stelle gefunden, das Modell wurde nicht gefragt."),
                 el("p", `${res.terms.length ? `Gesucht wurde nach: ${res.terms.join(", ")}. ` : ""}`
@@ -1179,28 +1180,45 @@ function renderAnswer(res, passagesOnly) {
     box.append(facts);
   }
 
-  const read = el("details", null, "tips passages");
-  read.open = passagesOnly;
-  read.append(el("summary", `${passagesOnly ? "Gefundene" : "Gelesene"} Stellen (${res.passages.length})`));
-  const list = el("ol", null, "hits passage-list");
-  for (const p of res.passages) {
-    const li = el("li");
-    li.id = anchor(p.n);
-    const span = p.par_start === p.par_end ? `Absatz ${p.par_start}` : `Absätze ${p.par_start}–${p.par_end}`;
-    li.append(el("p", `[${p.n}] Kapitel ${p.chapter_ordinal} „${p.chapter_title}“, ${span}`, "where"));
-    p.paragraphs.forEach((text, i) => {
-      const n = p.par_start + i;
-      const hit = p.hit_paragraphs.includes(n);
-      const para = el("p", null, hit ? "text hit" : "text");
-      const src = (p.hit_sources || {})[String(n)];
-      if (hit && src) para.append(el("span", `${src.map((x) => SOURCE_LABEL[x] || x).join(" + ")} · `, "source"));
-      para.append(text);
-      li.append(para);
-    });
-    list.append(li);
+  if (res.summaries && res.summaries.length && (res.answer || passagesOnly)) {
+    const sums = el("details", null, "tips passages");
+    sums.append(el("summary", `Kapitelübersicht (${res.summaries.length} Zusammenfassungen)`));
+    const list = el("ol", null, "hits passage-list");
+    for (const s of res.summaries) {
+      const li = el("li");
+      li.id = anchor(`K${s.ordinal}`);
+      li.append(el("p", `[K${s.ordinal}] Kapitel ${s.ordinal} „${s.title}“${s.stale ? " · Kapitel seither geändert" : ""}`, "where"),
+                el("p", s.text, "summary-text"));
+      list.append(li);
+    }
+    sums.append(list);
+    box.append(sums);
   }
-  read.append(list);
-  box.append(read);
+
+  if (res.passages.length) {
+    const read = el("details", null, "tips passages");
+    read.open = passagesOnly;
+    read.append(el("summary", `${passagesOnly ? "Gefundene" : "Gelesene"} Stellen (${res.passages.length})`));
+    const list = el("ol", null, "hits passage-list");
+    for (const p of res.passages) {
+      const li = el("li");
+      li.id = anchor(p.n);
+      const span = p.par_start === p.par_end ? `Absatz ${p.par_start}` : `Absätze ${p.par_start}–${p.par_end}`;
+      li.append(el("p", `[${p.n}] Kapitel ${p.chapter_ordinal} „${p.chapter_title}“, ${span}`, "where"));
+      p.paragraphs.forEach((text, i) => {
+        const n = p.par_start + i;
+        const hit = p.hit_paragraphs.includes(n);
+        const para = el("p", null, hit ? "text hit" : "text");
+        const src = (p.hit_sources || {})[String(n)];
+        if (hit && src) para.append(el("span", `${src.map((x) => SOURCE_LABEL[x] || x).join(" + ")} · `, "source"));
+        para.append(text);
+        li.append(para);
+      });
+      list.append(li);
+    }
+    read.append(list);
+    box.append(read);
+  }
 
   const meta = [res.terms.length ? `Suchwörter: ${res.terms.join(", ")}` : "keine Suchwörter"];
   meta.push(res.semantic ? "mit Bedeutungssuche" : "nur Wortsuche");
@@ -1230,7 +1248,7 @@ async function runAsk(passagesOnly) {
       { question, until: until ? Number(until) : null, passages_only: passagesOnly });
     const box = renderAnswer(res, passagesOnly);
     $("ask-results").prepend(box);
-    if (!res.passages.length) status.textContent = "Keine Stelle gefunden.";
+    if (!res.passages.length && !res.answer) status.textContent = "Keine Stelle gefunden.";
     else if (passagesOnly) status.textContent = `${res.passages.length} Stellen gefunden, das Modell wurde nicht gefragt.`;
     else {
       const bad = res.citations.filter((c) => !c.verified).length;
@@ -1259,6 +1277,151 @@ function setupAsk() {
   $("ask-passages").addEventListener("click", () => runAsk(true));
   $("ask-question").addEventListener("keydown", (evt) => {
     if (evt.key === "Enter" && (evt.ctrlKey || evt.metaKey)) { evt.preventDefault(); runAsk(false); }
+  });
+}
+
+// --- Kapitel: Zusammenfassungen lesen, bearbeiten, schreiben lassen -----------------------------
+
+const SUMMARY_STATE = {
+  missing: "fehlt", current: "aktuell", outdated: "veraltet", check: "prüfen", error: "Fehler",
+};
+let summaryTimer = null;
+let summaryDone = -1;
+let summaryEditing = null;  // Kapitel, dessen Zusammenfassung gerade bearbeitet wird: Liste dann nicht neu zeichnen
+
+function summaryBadge(item) {
+  const label = item.edited && item.state === "current" ? "deine Fassung" : SUMMARY_STATE[item.state] || item.state;
+  return el("span", label, `badge summary-${item.state}${item.edited ? " edited" : ""}`);
+}
+
+async function summaryRun(chapterId, force) {
+  const params = new URLSearchParams();
+  if (chapterId) params.set("chapter_id", chapterId);
+  else if ($("summary-what").value === "all") params.set("everything", "true");
+  if (force) params.set("force", "true");
+  try {
+    await sendJson(`api/summaries/run?${params}`, "POST");
+  } catch (e) {
+    warn($("summary-state"), e.message);
+    return;
+  }
+  loadSummaries();
+}
+
+function summaryItem(item) {
+  const li = el("li", null, `summary-item state-${item.state}`);
+  li.id = `kapitel-${item.ordinal}`;
+  const head = el("div", null, "summary-head");
+  head.append(el("h2", `Kapitel ${item.ordinal} · ${item.title}`), summaryBadge(item));
+  li.append(head);
+  const meta = [`${de(item.word_count)} Wörter`];
+  if (item.text) meta.push(item.edited ? "von dir bearbeitet" : "vom Modell");
+  if (!item.edited && item.duration_ms) meta.push(`${de(Math.round(item.duration_ms / 1000))} s`);
+  li.append(el("p", meta.join(" · "), "where"));
+
+  if (item.state === "check") {
+    li.append(el("p", "Das Kapitel hat sich geändert, seit du die Zusammenfassung bearbeitet hast. Bitte prüfen.",
+                 "answer-missing"));
+  } else if (item.state === "outdated") {
+    li.append(el("p", "Das Kapitel oder die Leseanweisung hat sich geändert; der nächste Lauf schreibt neu.",
+                 "where"));
+  }
+  if (item.state === "error") li.append(el("p", `Letzter Versuch gescheitert: ${item.error}`, "warn"));
+
+  const body = el("div", null, "summary-body");
+  body.append(item.text ? el("p", item.text, "summary-text") : el("p", "Noch keine Zusammenfassung.", "where"));
+  li.append(body);
+
+  const actions = el("div", null, "actions");
+  if (item.state === "check") {
+    actions.append(actionButton("Passt weiter", async () => {
+      try { await sendJson(`api/summaries/${item.chapter_id}/checked`, "POST"); } catch (e) { warn($("summary-state"), e.message); }
+      loadSummaries(true);
+    }, false));
+  }
+  actions.append(actionButton(item.text ? "Bearbeiten" : "Selbst schreiben", () => editSummary(li, item)));
+  actions.append(actionButton(item.text ? "Neu schreiben lassen" : "Schreiben lassen", () => {
+    if (item.edited && !window.confirm("Deine Fassung wird durch eine neue des Modells ersetzt. Fortfahren?")) return;
+    summaryRun(item.chapter_id, item.edited);
+  }));
+  li.append(actions);
+  return li;
+}
+
+function editSummary(li, item) {
+  summaryEditing = item.chapter_id;
+  const form = el("form", null, "summary-edit");
+  const label = el("label", `Zusammenfassung von Kapitel ${item.ordinal}`, "visually-hidden");
+  const area = el("textarea", null, "field summary-area");
+  area.id = `summary-area-${item.chapter_id}`;
+  label.htmlFor = area.id;
+  area.value = item.text;
+  area.rows = Math.min(24, Math.max(8, item.text.split("\n").length + 4));
+  area.maxLength = 20000;
+  const msg = el("p", "", "summary");
+  const save = el("button", "Speichern", "btn small");
+  save.type = "submit";
+  const cancel = actionButton("Abbrechen", () => { summaryEditing = null; loadSummaries(true); });
+  const actions = el("div", null, "actions");
+  actions.append(save, cancel);
+  form.append(label, area, actions, msg);
+  form.addEventListener("submit", async (evt) => {
+    evt.preventDefault();
+    try {
+      await sendJson(`api/summaries/${item.chapter_id}`, "PUT", { text: area.value });
+    } catch (e) {
+      warn(msg, `Nicht gespeichert: ${e.message}`);
+      return;
+    }
+    summaryEditing = null;
+    loadSummaries(true);
+  });
+  li.querySelector(".summary-body").replaceChildren(form);
+  li.querySelector(".actions:last-child").hidden = true;
+  area.focus();
+}
+
+async function loadSummaries(redraw = false) {
+  clearTimeout(summaryTimer);
+  const state = $("summary-state");
+  try {
+    const data = await getJson("api/summaries");
+    const o = data.overview;
+    const job = data.job;
+    const bar = $("summary-progress");
+    state.className = "summary";
+    if (job.running) {
+      state.textContent = `Fasse zusammen: ${job.current || "…"} (${de(job.done)} von ${de(job.total)})`;
+      bar.max = Math.max(1, job.total); bar.value = job.done; bar.hidden = false;
+    } else {
+      bar.hidden = true;
+      const open = o.missing + o.outdated + o.error;
+      const parts = [`${de(o.current)} von ${de(o.total)} Kapiteln aktuell`];
+      if (open) parts.push(`${de(open)} zu schreiben (fehlend, veraltet oder mit Fehler)`);
+      if (o.check) parts.push(`${de(o.check)} von dir bearbeitete zu prüfen`);
+      state.textContent = o.total ? parts.join(", ") + "." : "Noch kein Manuskript importiert.";
+    }
+    $("summary-start").hidden = job.running;
+    $("summary-stop").hidden = !job.running;
+    const errors = $("summary-errors");
+    errors.hidden = !job.errors.length;
+    errors.replaceChildren(...job.errors.map((t) => el("li", t)));
+    // Liste neu zeichnen, wenn ein Kapitel fertig wurde, aber nie mitten in einer Bearbeitung
+    if ((redraw || job.done !== summaryDone || !$("summary-list").children.length) && summaryEditing === null) {
+      $("summary-list").replaceChildren(...data.chapters.map(summaryItem));
+    }
+    summaryDone = job.done;
+    if (job.running && !$("view-summaries").hidden) summaryTimer = setTimeout(loadSummaries, POLL_MS);
+  } catch (e) {
+    warn(state, `Zusammenfassungen nicht lesbar: ${e.message}`);
+  }
+}
+
+function setupSummaries() {
+  $("summary-start").addEventListener("click", () => summaryRun(null, false));
+  $("summary-stop").addEventListener("click", async () => {
+    try { await sendJson("api/summaries/stop", "POST"); } catch (e) { /* Stand zeigt es */ }
+    loadSummaries();
   });
 }
 
@@ -1695,10 +1858,10 @@ function setupGraph() {
   }, { passive: false });
 }
 
-// --- Ansichten: über die Adresse (#suche, #fragen, #figuren, #beziehungen), damit Zurück und Lesezeichen funktionieren ----
+// --- Ansichten: über die Adresse (#suche, #fragen, #kapitel, #figuren, #beziehungen), damit Zurück und Lesezeichen funktionieren ----
 
 function showView() {
-  const views = { "#fragen": "ask", "#figuren": "figures", "#beziehungen": "graph" };
+  const views = { "#fragen": "ask", "#kapitel": "summaries", "#figuren": "figures", "#beziehungen": "graph" };
   const view = views[location.hash] || "search";
   for (const node of document.querySelectorAll("[data-view]")) node.hidden = node.dataset.view !== view;
   for (const a of document.querySelectorAll("[data-nav]")) {
@@ -1709,6 +1872,7 @@ function showView() {
   else clearTimeout(bibleTimer);
   if (view === "graph") loadGraph();
   if (view === "ask") { fillAskUntil(); loadEmbeddings(); } else clearTimeout(embedTimer);
+  if (view === "summaries") loadSummaries(true); else clearTimeout(summaryTimer);
 }
 
 setupSearch();
@@ -1716,6 +1880,7 @@ setupImport();
 setupFigures();
 setupGraph();
 setupAsk();
+setupSummaries();
 window.addEventListener("hashchange", showView);
 showView();
 loadStatus();

@@ -31,6 +31,8 @@ from app.search.embed import MODEL_NAME, BgeM3, Embedder, download_model, model_
 from app.search.embed_job import EmbedJob
 from app.search.passages import MAX_LIMIT, QueryError, search_passages
 from app.search.vectors import Semantic, VectorIndex, counts as embedding_counts
+from app.summary import store as summaries
+from app.summary.job import SummaryJob
 
 # Obergrenze für hochgeladene Exporte. Das Manuskript hat rund 0,8 MB; das Vielfache lässt Raum zum Wachsen.
 MAX_UPLOAD_BYTES = 20 * 2**20
@@ -141,6 +143,72 @@ def embeddings_stop(request: Request) -> dict[str, Any]:
     return request.app.state.embed_job.snapshot()
 
 
+class SummaryText(BaseModel):
+    text: str = Field(min_length=1, max_length=20_000)
+
+
+@router.get("/summaries")
+def summary_list(request: Request, conn: Conn) -> dict[str, Any]:
+    """Zusammenfassungen aller Kapitel mit Zustand, Überblick und laufendem Lauf."""
+    return {"overview": summaries.overview(conn), "chapters": summaries.listing(conn),
+            "job": request.app.state.summary_job.snapshot()}
+
+
+@router.post("/summaries/run")
+def summary_run(request: Request, conn: Conn, chapter_id: int | None = None, everything: bool = False,
+                force: bool = False) -> dict[str, Any]:
+    """Ohne Angabe: fehlende, veraltete und gescheiterte. chapter_id: genau dieses Kapitel; eine vom Autor
+    bearbeitete Fassung wird nur mit force=true ersetzt. everything=true: alle, außer vom Autor bearbeiteten."""
+    if not request.app.state.settings.llm_model:
+        raise HTTPException(status_code=409, detail="Kein Sprachmodell eingestellt (LLM_MODEL fehlt)")
+    if chapter_id is not None:
+        if not conn.execute("SELECT 1 FROM chapter WHERE id = ?", (chapter_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Kapitel nicht gefunden")
+        if summaries.is_edited(conn, chapter_id) and not force:
+            raise HTTPException(status_code=409, detail="Die Zusammenfassung ist von dir bearbeitet; "
+                                                        "neu schreiben lassen ersetzt sie")
+        ids = [chapter_id]
+    elif everything:
+        ids = [i["chapter_id"] for i in summaries.listing(conn) if not i["edited"]]
+    else:
+        ids = summaries.chapters_to_write(conn)
+    if not ids:
+        raise HTTPException(status_code=409, detail="Alle Zusammenfassungen sind aktuell, nichts zu tun")
+    if request.app.state.bible_job.snapshot()["running"]:
+        raise HTTPException(status_code=409, detail="Die Story-Bibel liest gerade; danach erneut starten")
+    if not request.app.state.summary_job.start(ids):
+        raise HTTPException(status_code=409, detail="Es läuft schon ein Lauf zum Zusammenfassen")
+    return request.app.state.summary_job.snapshot()
+
+
+@router.post("/summaries/stop")
+def summary_stop(request: Request) -> dict[str, Any]:
+    request.app.state.summary_job.stop()
+    return request.app.state.summary_job.snapshot()
+
+
+@router.put("/summaries/{chapter_id}")
+def summary_edit(conn: Conn, chapter_id: int, body: SummaryText) -> dict[str, Any]:
+    """Vom Autor geschrieben oder geändert; wird danach nie still ersetzt."""
+    if not body.text.strip():
+        raise HTTPException(status_code=422, detail="Die Zusammenfassung ist leer")
+    try:
+        summaries.edit(conn, chapter_id, body.text)
+    except summaries.NotFound:
+        raise HTTPException(status_code=404, detail="Kapitel nicht gefunden") from None
+    return next(i for i in summaries.listing(conn) if i["chapter_id"] == chapter_id)
+
+
+@router.post("/summaries/{chapter_id}/checked")
+def summary_checked(conn: Conn, chapter_id: int) -> dict[str, Any]:
+    """Nach einer Kapiteländerung: Die bearbeitete Fassung passt weiter."""
+    try:
+        summaries.mark_checked(conn, chapter_id)
+    except summaries.NotFound:
+        raise HTTPException(status_code=404, detail="Keine Zusammenfassung zu diesem Kapitel") from None
+    return next(i for i in summaries.listing(conn) if i["chapter_id"] == chapter_id)
+
+
 @router.post("/import")
 async def upload_import(
     request: Request, conn: Conn, filename: Annotated[str, Query(max_length=255)] = "export.txt",
@@ -237,6 +305,8 @@ def bible_run(
         ids = [r["id"] for r in bible.chapters_to_read(conn)]
     if not ids:
         raise HTTPException(status_code=409, detail="Alle Kapitel sind gelesen, nichts zu tun")
+    if request.app.state.summary_job.running():
+        raise HTTPException(status_code=409, detail="Gerade werden Kapitel zusammengefasst; danach erneut starten")
     if not _job(request).start(ids, focus):
         raise HTTPException(status_code=409, detail="Es läuft schon ein Lesedurchgang")
     return _job(request).snapshot()
@@ -429,6 +499,7 @@ def create_app(settings: Settings | None = None, llm_factory: Callable[[], ChatC
     app.state.settings = s = settings or get_settings()
     app.state.llm_factory = llm_factory or _llm_factory(s)
     app.state.bible_job = BibleJob(s.db_path, app.state.llm_factory, s.llm_model)
+    app.state.summary_job = SummaryJob(s.db_path, app.state.llm_factory, s.llm_model)
     app.state.embedder = SharedEmbedder(s.model_dir, s.embed_threads, embedder_factory)
     app.state.vector_index = VectorIndex(MODEL_NAME)
     app.state.embed_job = EmbedJob(s.db_path, s.model_dir, app.state.embedder.get, MODEL_NAME,
