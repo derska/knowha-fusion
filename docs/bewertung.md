@@ -248,7 +248,7 @@ Die Nummern bleiben erhalten, damit die Herkunft nachvollziehbar ist. Die Ticket
 | KH-009 Gesprächsverlauf | übernehmen | unverändert (Could) |
 | KH-010 Betrieb, Modelle, GPU | übernehmen, ändern | strata statt LM Studio, Modellwahl mit Katalog, Messwerte für Abschnitt 4 |
 | KH-011 DEV/PROD | übernehmen, ändern | Kustomize-Teil ist erledigt und wird übernommen. LM Studio wird zu strata. DEV und PROD nutzen denselben strata-Host. Die Trennung „Antwortqualität nur auf PROD messbar“ entfällt. |
-| KH-101 Konzept Schreiben/Überarbeiten | **ersetzen** | Ziele 2 und 3 sind Kern. Statt Konzeptticket zwei Umsetzungstickets: „Kapitel überarbeiten mit Diff“, „Kapitelentwurf aus Vorgaben“, dazu ein Ticket „Blindvergleich von Entwürfen“ |
+| KH-101 Konzept Schreiben/Überarbeiten | **ersetzen** | Ziele 2 und 3 sind Kern. Statt Konzeptticket zwei Umsetzungstickets: „Kapitel überarbeiten mit Diff“, „Kapitelentwurf aus Vorgaben“, dazu ein Ticket „Blindvergleich von Entwürfen“. „Kapitelentwurf aus Vorgaben“ umgesetzt 2026-12-16 (vor dem Überarbeiten, auf Wunsch des Autors): Ansicht „Schreiben“, Tabelle `draft`, Kontext wie in Abschnitt 4 (Story-Bibel-Auszug, Kapitelübersichten, Ende des vorigen Kapitels, Vorgaben) |
 | KH-102 Papyrus-Anbindung | übernehmen | Der Autor wünscht die Anbindung, falls sie möglich ist. Erst untersuchen, dann entscheiden |
 | KH-103 Passagensuche | übernehmen, vorziehen | kostet nach KH-005 wenig und ist zugleich das beste Werkzeug, um die Suche zu prüfen |
 | neu: Grundgerüst | neu | Projektstruktur, Konfiguration, SQLite-Schema, LLM-Client gegen strata, Beispielroman, README mit „Stand“ |

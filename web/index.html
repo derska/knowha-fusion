@@ -17,6 +17,7 @@
     <a href="#beziehungen" data-nav="graph">Beziehungen</a>
     <a href="#orte" data-nav="places">Orte</a>
     <a href="#ereignisse" data-nav="events">Ereignisse</a>
+    <a href="#schreiben" data-nav="write">Schreiben</a>
   </nav>
 </header>
 
@@ -278,6 +279,47 @@
     </div>
     <p id="events-summary" class="summary" aria-live="polite"></p>
     <ol id="event-list" class="event-list"></ol>
+  </section>
+
+  <section class="view panel" id="view-write" data-view="write" aria-labelledby="write-title" hidden>
+    <h1 id="write-title">Kapitelentwurf aus Vorgaben</h1>
+    <p class="hint">Beschreibe, was im neuen Kapitel geschehen soll. Das lokale Sprachmodell schreibt einen Entwurf und
+      liest dafür die Story-Bibel der Figuren und Orte, die du nennst, die Kapitelübersichten bis zum Kapitel davor und
+      das Ende des vorigen Kapitels. Der Entwurf ist ein Vorschlag: Er ändert weder das Manuskript noch Papyrus.
+      Mit „Noch eine Fassung“ entstehen mehrere Entwürfe zu denselben Vorgaben.</p>
+
+    <form id="write-form" class="search write-form">
+      <div class="write-row">
+        <label class="option">nach Kapitel
+          <select id="write-after" class="field"></select>
+        </label>
+        <label class="option write-title">Titel (optional)
+          <input id="write-title-input" class="field" type="text" maxlength="200" autocomplete="off">
+        </label>
+      </div>
+      <label for="write-brief">Was geschehen soll</label>
+      <textarea id="write-brief" class="field write-area" rows="6" maxlength="4000" required
+                placeholder="z. B. Ilka stellt Jonte am Hafen zur Rede. Er erzählt von der Nacht, in der der Onkel ihn gerettet hat. Am Ende bietet er an, ihr beim Turm zu helfen."></textarea>
+      <label for="write-style">Stil und Hinweise (optional)</label>
+      <textarea id="write-style" class="field write-area" rows="2" maxlength="1000"
+                placeholder="z. B. aus Ilkas Sicht, viel Dialog, ruhiges Tempo"></textarea>
+      <div class="actions write-actions">
+        <fieldset id="write-length" class="sort">
+          <legend>Länge</legend>
+          <label><input type="radio" name="write-length" value="kurz"> kurz</label>
+          <label><input type="radio" name="write-length" value="mittel" checked> mittel</label>
+          <label><input type="radio" name="write-length" value="lang"> lang</label>
+        </fieldset>
+        <button id="write-preview-btn" type="button" class="btn secondary">Kontext ansehen</button>
+        <button id="write-start" type="submit" class="btn">Entwurf schreiben lassen</button>
+      </div>
+    </form>
+    <div id="write-preview" class="preview write-preview" hidden aria-live="polite"></div>
+    <p id="write-state" class="summary" aria-live="polite"></p>
+
+    <h2 class="write-list-title">Entwürfe</h2>
+    <ul id="draft-list" class="figure-list draft-list"></ul>
+    <article id="draft-detail" class="figure-detail" hidden aria-live="polite"></article>
   </section>
 
   <section class="view panel" id="view-graph" data-view="graph" aria-labelledby="graph-title" hidden>

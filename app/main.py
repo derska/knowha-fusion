@@ -34,6 +34,9 @@ from app.search.passages import MAX_LIMIT, QueryError, search_passages
 from app.search.vectors import Semantic, VectorIndex, counts as embedding_counts
 from app.summary import store as summaries
 from app.summary.job import SummaryJob
+from app.write import store as drafts
+from app.write.draft import LENGTHS, Brief, build_context, build_prompt
+from app.write.job import DraftJob
 
 # Obergrenze für hochgeladene Exporte. Das Manuskript hat rund 0,8 MB; das Vielfache lässt Raum zum Wachsen.
 MAX_UPLOAD_BYTES = 20 * 2**20
@@ -175,6 +178,8 @@ def summary_run(request: Request, conn: Conn, chapter_id: int | None = None, eve
         ids = summaries.chapters_to_write(conn)
     if not ids:
         raise HTTPException(status_code=409, detail="Alle Zusammenfassungen sind aktuell, nichts zu tun")
+    if request.app.state.draft_job.running():
+        raise HTTPException(status_code=409, detail="Gerade entsteht ein Kapitelentwurf; danach erneut starten")
     if request.app.state.bible_job.snapshot()["running"]:
         raise HTTPException(status_code=409, detail="Die Story-Bibel liest gerade; danach erneut starten")
     if not request.app.state.summary_job.start(ids):
@@ -308,6 +313,8 @@ def bible_run(
         raise HTTPException(status_code=409, detail="Alle Kapitel sind gelesen, nichts zu tun")
     if request.app.state.summary_job.running():
         raise HTTPException(status_code=409, detail="Gerade werden Kapitel zusammengefasst; danach erneut starten")
+    if request.app.state.draft_job.running():
+        raise HTTPException(status_code=409, detail="Gerade entsteht ein Kapitelentwurf; danach erneut starten")
     force = focus is None and (chapter_id is not None or everything)
     if not _job(request).start(ids, focus, force):
         raise HTTPException(status_code=409, detail="Es läuft schon ein Lesedurchgang")
@@ -573,10 +580,114 @@ def contradiction_ok(conn: Conn, body: ContradictionOk) -> dict[str, Any]:
     return {"figure_id": body.figure_id, "attribute": body.attribute}
 
 
-def _llm_factory(settings: Settings) -> Callable[[], ChatClient]:
+# --- Schreiben: Kapitelentwürfe aus Vorgaben (app/write/) ----------------------------------------
+
+class BriefIn(BaseModel):
+    brief: str = Field(min_length=1, max_length=4000)
+    title: str = Field(default="", max_length=200)
+    style: str = Field(default="", max_length=1000)
+    length: Literal["kurz", "mittel", "lang"] = "mittel"
+    after: int | None = None
+
+
+class DraftText(BaseModel):
+    text: str = Field(max_length=200_000)
+
+
+def _brief(conn: sqlite3.Connection, body: BriefIn) -> Brief:
+    if not body.brief.strip():
+        raise HTTPException(status_code=422, detail="Bitte beschreiben, was im Kapitel geschehen soll")
+    if not conn.execute("SELECT 1 FROM chapter LIMIT 1").fetchone():
+        raise HTTPException(status_code=409, detail="Noch kein Manuskript importiert")
+    if body.after is not None and not conn.execute("SELECT 1 FROM chapter WHERE ordinal = ?", (body.after,)).fetchone():
+        raise HTTPException(status_code=404, detail=f"Kapitel {body.after} gibt es nicht")
+    return Brief(brief=body.brief, title=body.title, style=body.style, length=body.length, after=body.after)
+
+
+def _start_draft(request: Request, conn: sqlite3.Connection, brief: Brief) -> dict[str, Any]:
+    state = request.app.state
+    if not state.settings.llm_model:
+        raise HTTPException(status_code=409, detail="Kein Sprachmodell eingestellt (LLM_MODEL fehlt)")
+    if state.bible_job.snapshot()["running"]:
+        raise HTTPException(status_code=409, detail="Gerade liest das Modell Kapitel für die Story-Bibel; danach erneut starten")
+    if state.summary_job.running():
+        raise HTTPException(status_code=409, detail="Gerade werden Kapitel zusammengefasst; danach erneut starten")
+    if state.draft_job.running():
+        raise HTTPException(status_code=409, detail="Es entsteht schon ein Entwurf; bitte warten")
+    after = brief.after if brief.after is not None else conn.execute("SELECT max(ordinal) FROM chapter").fetchone()[0]
+    draft_id = drafts.create(conn, brief, after)
+    if not state.draft_job.start(draft_id):  # sehr kurz nach der Prüfung oben gestartet
+        drafts.delete(conn, draft_id)
+        raise HTTPException(status_code=409, detail="Es entsteht schon ein Entwurf; bitte warten")
+    return drafts.get(conn, draft_id)
+
+
+@router.get("/drafts")
+def draft_list(request: Request, conn: Conn) -> dict[str, Any]:
+    """Alle Entwürfe, neueste zuerst, ohne Volltext; dazu der laufende Entwurf und die Längen."""
+    return {"drafts": drafts.listing(conn), "job": request.app.state.draft_job.snapshot(), "lengths": LENGTHS}
+
+
+@router.post("/drafts/preview")
+def draft_preview(conn: Conn, body: BriefIn) -> dict[str, Any]:
+    """Was das Modell lesen würde, ohne es zu fragen: erkannte Figuren und Orte, Story-Bibel, Kapitelübersichten,
+    Ende des vorigen Kapitels; dazu der Prompt-Umfang."""
+    brief = _brief(conn, body)
+    ctx = build_context(conn, brief)
+    return {**ctx.info(), "bible": ctx.bible, "prompt_chars": len(build_prompt(brief, ctx)),
+            "target_words": brief.words()}
+
+
+@router.post("/drafts")
+def draft_create(request: Request, conn: Conn, body: BriefIn) -> dict[str, Any]:
+    """Entwurf im Hintergrund schreiben lassen; Antwort sofort mit status „running“."""
+    return _start_draft(request, conn, _brief(conn, body))
+
+
+@router.post("/drafts/{draft_id}/again")
+def draft_again(request: Request, conn: Conn, draft_id: int) -> dict[str, Any]:
+    """Noch eine Fassung mit denselben Vorgaben (für den Vergleich)."""
+    try:
+        brief = drafts.brief_of(conn, draft_id)
+    except drafts.NotFound:
+        raise HTTPException(status_code=404, detail="Entwurf nicht gefunden") from None
+    if brief.after is not None and not conn.execute("SELECT 1 FROM chapter WHERE ordinal = ?", (brief.after,)).fetchone():
+        raise HTTPException(status_code=409, detail=f"Kapitel {brief.after} gibt es nicht mehr")
+    return _start_draft(request, conn, brief)
+
+
+@router.get("/drafts/{draft_id}")
+def draft_get(conn: Conn, draft_id: int) -> dict[str, Any]:
+    try:
+        return drafts.get(conn, draft_id)
+    except drafts.NotFound:
+        raise HTTPException(status_code=404, detail="Entwurf nicht gefunden") from None
+
+
+@router.put("/drafts/{draft_id}")
+def draft_edit(conn: Conn, draft_id: int, body: DraftText) -> dict[str, Any]:
+    try:
+        drafts.edit(conn, draft_id, body.text)
+        return drafts.get(conn, draft_id)
+    except drafts.NotFound:
+        raise HTTPException(status_code=404, detail="Entwurf nicht gefunden oder nicht fertig") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@router.delete("/drafts/{draft_id}")
+def draft_delete(conn: Conn, draft_id: int) -> dict[str, Any]:
+    try:
+        drafts.delete(conn, draft_id)
+    except drafts.NotFound:
+        raise HTTPException(status_code=404, detail="Entwurf nicht gefunden oder noch in Arbeit") from None
+    return {"deleted": draft_id}
+
+
+def _llm_factory(settings: Settings, timeout_s: float | None = None) -> Callable[[], ChatClient]:
     def make() -> ChatClient:
         return LLMClient(base_url=settings.llm_base_url, api_key=settings.llm_api_key, model=settings.llm_model,
-                         timeout_s=settings.llm_timeout_s, max_attempts=settings.llm_max_attempts)
+                         timeout_s=timeout_s or settings.llm_timeout_s, max_attempts=settings.llm_max_attempts)
     return make
 
 
@@ -617,6 +728,7 @@ def create_app(settings: Settings | None = None, llm_factory: Callable[[], ChatC
         conn = db.connect(s.db_path)
         try:
             db.migrate(conn)
+            drafts.interrupted(conn)
         finally:
             conn.close()
         yield
@@ -626,6 +738,7 @@ def create_app(settings: Settings | None = None, llm_factory: Callable[[], ChatC
     app.state.llm_factory = llm_factory or _llm_factory(s)
     app.state.bible_job = BibleJob(s.db_path, app.state.llm_factory, s.llm_model)
     app.state.summary_job = SummaryJob(s.db_path, app.state.llm_factory, s.llm_model)
+    app.state.draft_job = DraftJob(s.db_path, llm_factory or _llm_factory(s, s.draft_timeout_s), s.llm_model)
     app.state.embedder = SharedEmbedder(s.model_dir, s.embed_threads, embedder_factory)
     app.state.vector_index = VectorIndex(MODEL_NAME)
     app.state.embed_job = EmbedJob(s.db_path, s.model_dir, app.state.embedder.get, MODEL_NAME,

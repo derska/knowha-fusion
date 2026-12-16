@@ -1443,6 +1443,341 @@ async function openEvents() {
   loadEvents();
 }
 
+// --- Schreiben: Kapitelentwurf aus Vorgaben ------------------------------------------------------
+
+let selectedDraft = null;
+let draftTimer = null;
+let draftWasRunning = false;
+let draftToken = 0;
+let draftEditing = false;  // während der Bearbeitung die Ansicht nicht neu zeichnen
+
+const when = (iso) => new Date(iso).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
+
+async function fillWriteAfter() {
+  const select = $("write-after");
+  if (select.options.length) return;
+  try {
+    const list = await chapters();
+    select.append(...list.map((c) => {
+      const o = el("option", `${c.ordinal}: ${c.title}`);
+      o.value = String(c.ordinal);
+      return o;
+    }));
+    if (list.length) select.value = String(list[list.length - 1].ordinal);
+  } catch (e) { /* ohne Auswahl: nach dem letzten Kapitel */ }
+}
+
+function readBrief() {
+  const after = $("write-after").value;
+  return {
+    brief: $("write-brief").value,
+    title: $("write-title-input").value,
+    style: $("write-style").value,
+    length: document.querySelector('input[name="write-length"]:checked')?.value || "mittel",
+    after: after ? Number(after) : null,
+  };
+}
+
+function fillBrief(b) {
+  $("write-brief").value = b.brief || "";
+  $("write-title-input").value = b.title || "";
+  $("write-style").value = b.style || "";
+  const radio = document.querySelector(`input[name="write-length"][value="${b.length || "mittel"}"]`);
+  if (radio) radio.checked = true;
+  if (b.after != null && [...$("write-after").options].some((o) => o.value === String(b.after))) {
+    $("write-after").value = String(b.after);
+  }
+}
+
+// Was das Modell liest, in Sätzen. info: ctx.info() vom Server (Vorschau oder gespeicherter Kontext)
+function contextLines(info) {
+  const lines = [];
+  const figs = (info.figures || []).map((f) => f.name);
+  if (figs.length || (info.places || []).length) {
+    const what = [figs.length ? `Figuren ${figs.join(", ")}` : "", (info.places || []).length ? `Orte ${info.places.join(", ")}` : ""]
+      .filter(Boolean).join("; ");
+    lines.push(`Story-Bibel: ${what} (${de(info.bible_lines || 0)} Zeilen).`);
+  } else {
+    lines.push("Story-Bibel: keine Figur und kein Ort erkannt. Nenne Figuren mit ihrem Namen, wie er in der Story-Bibel steht.");
+  }
+  const sums = info.summaries || [];
+  if (sums.length) {
+    const stale = (info.summaries_stale || []).length ? `, davon ${de(info.summaries_stale.length)} veraltet` : "";
+    lines.push(`Kapitelübersichten: Kapitel ${sums[0]}–${sums[sums.length - 1]}${stale}.`);
+  } else {
+    lines.push("Kapitelübersichten: keine. Unter „Kapitel“ lassen sie sich schreiben; ohne sie kennt das Modell die Handlung nur aus dem vorigen Kapitel.");
+  }
+  if ((info.summaries_missing || []).length && sums.length) {
+    lines.push(`Ohne Übersicht: Kapitel ${info.summaries_missing.join(", ")}.`);
+  }
+  if (info.previous_paragraphs) {
+    lines.push(`Ende von Kapitel ${info.after} „${info.after_title}“ im Originaltext: ${de(info.previous_paragraphs)} Absätze` +
+      `${info.previous_cut ? " (der Anfang passt nicht mehr hinein)" : ", das ganze Kapitel"}.`);
+  }
+  return lines;
+}
+
+async function previewContext() {
+  const box = $("write-preview");
+  box.hidden = false;
+  box.replaceChildren(el("p", "Kontext wird zusammengestellt …", "summary"));
+  try {
+    const info = await sendJson("api/drafts/preview", "POST", readBrief());
+    const parts = [el("p", "Das Modell liest:", "summary")];
+    const ul = el("ul", null, "context-list");
+    ul.append(...contextLines(info).map((t) => el("li", t)));
+    parts.push(ul);
+    parts.push(el("p", `Zusammen rund ${de(info.prompt_chars)} Zeichen (etwa ${de(Math.round(info.prompt_chars / 4))} Tokens), ` +
+      `Ziel etwa ${de(info.target_words)} Wörter.`, "hint small-text"));
+    if (info.bible.length) {
+      const d = el("details", null, "tips");
+      d.append(el("summary", "Story-Bibel, wie das Modell sie liest"), el("pre", info.bible.join("\n"), "bible-lines"));
+      parts.push(d);
+    }
+    box.replaceChildren(...parts);
+  } catch (e) {
+    box.replaceChildren(el("p", e.message, "warn"));
+  }
+}
+
+async function startDraft(ev) {
+  ev?.preventDefault();
+  try {
+    const d = await sendJson("api/drafts", "POST", readBrief());
+    selectedDraft = d.id;
+    draftWasRunning = true;
+    loadDrafts();
+  } catch (e) {
+    warn($("write-state"), e.message);
+  }
+}
+
+function draftBadge(d) {
+  if (d.status === "running") return el("span", "entsteht", "badge");
+  if (d.status === "error") return el("span", "Fehler", "badge summary-error");
+  if (d.truncated) return el("span", "abgeschnitten", "badge summary-check");
+  if (d.edited) return el("span", "bearbeitet", "badge confirmed");
+  return null;
+}
+
+function draftItem(d) {
+  const li = document.createElement("li");
+  const b = el("button", null, "figure-btn");
+  b.type = "button";
+  b.dataset.id = String(d.id);
+  b.setAttribute("aria-pressed", String(d.id === selectedDraft));
+  const top = el("span", null, "figure-top");
+  top.append(el("span", d.title || (d.status === "running" ? "Entwurf entsteht …" : "ohne Titel"), "figure-name"));
+  const badge = draftBadge(d);
+  if (badge) top.append(badge);
+  const size = d.status === "ok" ? ` · ${de(d.words)} Wörter` : "";
+  b.append(top, el("span", `nach Kap. ${d.after ?? "–"}${size}`, "figure-meta"), el("span", when(d.created_at), "figure-meta"));
+  b.addEventListener("click", () => showDraft(d.id));
+  li.append(b);
+  return li;
+}
+
+async function loadDrafts() {
+  clearTimeout(draftTimer);
+  const state = $("write-state");
+  try {
+    const res = await getJson("api/drafts");
+    const job = res.job;
+    $("write-start").disabled = job.running;
+    if (job.running) {
+      const secs = Math.max(0, Math.round(Date.now() / 1000 - job.started_at));
+      state.className = "summary";
+      state.textContent = `Der Entwurf entsteht seit ${de(secs)} s. Je nach Länge dauert das einige Minuten; du kannst die Seite verlassen.`;
+      draftWasRunning = true;
+      draftTimer = setTimeout(loadDrafts, POLL_MS);
+    } else {
+      state.textContent = "";
+      if (draftWasRunning) {
+        draftWasRunning = false;
+        if (selectedDraft) showDraft(selectedDraft, false);
+      }
+    }
+    if (!res.drafts.length) {
+      $("draft-list").replaceChildren(el("li", "Noch keine Entwürfe.", "muted"));
+    } else {
+      $("draft-list").replaceChildren(...res.drafts.map(draftItem));
+    }
+  } catch (e) {
+    warn(state, `Entwürfe nicht lesbar: ${e.message}`);
+  }
+}
+
+async function showDraft(id, scroll = true) {
+  if (draftEditing && id === selectedDraft) return;
+  draftEditing = false;
+  selectedDraft = id;
+  for (const b of document.querySelectorAll("#draft-list .figure-btn")) {
+    b.setAttribute("aria-pressed", String(Number(b.dataset.id) === id));
+  }
+  const box = $("draft-detail");
+  box.hidden = false;
+  const token = ++draftToken;
+  try {
+    const d = await getJson(`api/drafts/${id}`);
+    if (token !== draftToken) return;
+    renderDraft(d);
+    if (scroll) box.scrollIntoView({ block: "start", behavior: "smooth" });
+  } catch (e) {
+    box.replaceChildren(el("p", `Entwurf nicht lesbar: ${e.message}`, "warn"));
+  }
+}
+
+// Text im Exportformat als Absätze zeigen: erste Zeile Titel, *** Szenenwechsel
+function draftBody(text) {
+  const body = el("div", null, "draft-text");
+  for (const line of text.split("\n").slice(1)) {
+    if (!line.trim()) continue;
+    body.append(line.trim() === "***" ? el("p", "* * *", "scene-break") : el("p", line));
+  }
+  return body;
+}
+
+async function copyText(text, msg) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {  // ohne sicheren Ursprung (http im Netz) gibt es die Zwischenablage-API nicht
+    const area = el("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.className = "visually-hidden";
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    if (!ok) { warn(msg, "Kopieren ging nicht; bitte „Bearbeiten“ öffnen und den Text von Hand markieren."); return; }
+  }
+  msg.className = "summary";
+  msg.textContent = "In die Zwischenablage kopiert.";
+}
+
+function saveFile(d) {
+  const name = `entwurf-${d.id}-${(d.title || "ohne-titel").toLowerCase().replace(/[^a-z0-9äöüß]+/g, "-").replace(/^-|-$/g, "")}.txt`;
+  const url = URL.createObjectURL(new Blob([d.text + "\n"], { type: "text/plain;charset=utf-8" }));
+  const a = el("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function renderDraft(d) {
+  const box = $("draft-detail");
+  const msg = el("p", null, "summary");
+  msg.setAttribute("aria-live", "polite");
+  const head = el("div", null, "figure-head");
+  head.append(el("h2", d.title || "ohne Titel"));
+  const badge = draftBadge(d);
+  if (badge) head.append(badge);
+  const meta = [`nach Kapitel ${d.after ?? "–"}`, when(d.created_at)];
+  if (d.status === "ok") meta.push(`${de(d.words)} von etwa ${de(d.target_words)} Wörtern`);
+  if (d.duration_ms) meta.push(`${de(Math.round(d.duration_ms / 1000))} s`);
+  const parts = [head, el("p", meta.join(" · "), "muted")];
+  if (d.status === "error") parts.push(el("p", `Fehler: ${d.error}`, "warn"));
+  if (d.truncated) parts.push(el("p", "Das Modell hat die Längengrenze erreicht; der Entwurf hört mitten drin auf.", "warn"));
+
+  const brief = el("details", null, "tips");
+  brief.append(el("summary", "Vorgaben"));
+  const dl = el("dl", null, "brief-list");
+  for (const [label, value] of [["Titel", d.brief.title], ["Was geschehen soll", d.brief.brief], ["Stil und Hinweise", d.brief.style],
+                                ["Länge", d.brief.length]]) {
+    if (!value) continue;
+    dl.append(el("dt", label), el("dd", value));
+  }
+  brief.append(dl);
+  parts.push(brief);
+  if (d.context && d.context.after !== undefined) {
+    const c = el("details", null, "tips");
+    const ul = el("ul", null, "context-list");
+    ul.append(...contextLines(d.context).map((t) => el("li", t)));
+    c.append(el("summary", "Was das Modell gelesen hat"), ul);
+    parts.push(c);
+  }
+
+  const act = el("div", null, "actions");
+  if (d.status === "ok") {
+    act.append(actionButton("Kopieren", () => copyText(d.text, msg), false));
+    act.append(actionButton("Als Datei speichern", () => saveFile(d)));
+    act.append(actionButton("Bearbeiten", () => editDraft(d, body, act, msg)));
+  }
+  if (d.status !== "running") {
+    act.append(actionButton("Noch eine Fassung", async () => {
+      try {
+        const n = await sendJson(`api/drafts/${d.id}/again`, "POST");
+        selectedDraft = n.id;
+        draftWasRunning = true;
+        loadDrafts();
+        msg.className = "summary";
+        msg.textContent = "Eine weitere Fassung entsteht; sie erscheint oben in der Liste.";
+      } catch (e) { warn(msg, e.message); }
+    }));
+    act.append(actionButton("Vorgaben übernehmen", () => {
+      fillBrief(d.brief);
+      $("write-brief").focus();
+      $("write-form").scrollIntoView({ block: "start", behavior: "smooth" });
+    }));
+    act.append(actionButton("Löschen", async () => {
+      if (!confirm(`Entwurf „${d.title || "ohne Titel"}“ löschen? Das lässt sich nicht rückgängig machen.`)) return;
+      try {
+        await sendJson(`api/drafts/${d.id}`, "DELETE");
+        selectedDraft = null;
+        box.hidden = true;
+        box.replaceChildren();
+        loadDrafts();
+      } catch (e) { warn(msg, e.message); }
+    }));
+  }
+  parts.push(act, msg);
+  const body = d.status === "ok" ? draftBody(d.text) : el("p", d.status === "running" ? "Der Entwurf entsteht …" : "", "muted");
+  parts.push(body);
+  box.replaceChildren(...parts);
+}
+
+function editDraft(d, body, act, msg) {
+  draftEditing = true;
+  const form = el("form", null, "draft-edit");
+  const area = el("textarea", null, "field write-area draft-area");
+  area.id = `draft-${d.id}-text`;
+  area.value = d.text;
+  area.rows = 24;
+  const label = el("label", "Entwurf (erste Zeile: Titel, je Absatz eine Zeile, Szenenwechsel ***)");
+  label.htmlFor = area.id;
+  const save = el("button", "Speichern", "btn small");
+  save.type = "submit";
+  const cancel = actionButton("Abbrechen", () => { draftEditing = false; renderDraft(d); });
+  const row = el("div", null, "actions");
+  row.append(save, cancel);
+  form.append(label, area, row);
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      const saved = await sendJson(`api/drafts/${d.id}`, "PUT", { text: area.value });
+      draftEditing = false;
+      renderDraft(saved);
+      loadDrafts();
+    } catch (e) { warn(msg, e.message); }
+  });
+  act.hidden = true;
+  body.replaceWith(form);
+  area.focus();
+}
+
+function setupWrite() {
+  $("write-form").addEventListener("submit", startDraft);
+  $("write-preview-btn").addEventListener("click", previewContext);
+}
+
+async function openWrite() {
+  await fillWriteAfter();
+  loadDrafts();
+}
+
 // --- Fragen: Antworten mit Fundstelle ----------------------------------------------------------
 // Antworten bleiben bis zum Neuladen der Seite untereinander stehen, die neueste oben. Gespeichert wird nur der
 // Modellaufruf (llm_call), nicht die Antwort.
@@ -2259,11 +2594,11 @@ function setupGraph() {
   }, { passive: false });
 }
 
-// --- Ansichten: über die Adresse (#suche, #fragen, #kapitel, #figuren, #beziehungen, #orte, #ereignisse), damit Zurück und Lesezeichen funktionieren ----
+// --- Ansichten: über die Adresse (#suche, #fragen, #kapitel, #figuren, #beziehungen, #orte, #ereignisse, #schreiben), damit Zurück und Lesezeichen funktionieren ----
 
 function showView() {
   const views = { "#fragen": "ask", "#kapitel": "summaries", "#figuren": "figures", "#beziehungen": "graph",
-                  "#orte": "places", "#ereignisse": "events" };
+                  "#orte": "places", "#ereignisse": "events", "#schreiben": "write" };
   const view = views[location.hash] || "search";
   for (const node of document.querySelectorAll("[data-view]")) node.hidden = node.dataset.view !== view;
   for (const a of document.querySelectorAll("[data-nav]")) {
@@ -2275,6 +2610,7 @@ function showView() {
   if (view === "graph") loadGraph();
   if (view === "places") openPlaces();
   if (view === "events") openEvents();
+  if (view === "write") openWrite(); else clearTimeout(draftTimer);
   if (view === "ask") { fillAskUntil(); loadEmbeddings(); } else clearTimeout(embedTimer);
   if (view === "summaries") loadSummaries(true); else clearTimeout(summaryTimer);
 }
@@ -2286,6 +2622,7 @@ setupGraph();
 setupAsk();
 setupSummaries();
 setupWorld();
+setupWrite();
 window.addEventListener("hashchange", showView);
 showView();
 loadStatus();

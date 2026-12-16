@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = ""
     llm_timeout_s: float = 300.0
+    # Ein Kapitelentwurf ist eine lange Antwort (bis ≈ 5.000 Wörter plus Denkphase): eigene, längere Zeitgrenze
+    draft_timeout_s: float = 900.0
     # Versuche je Anfrage bei HTTP 429; danach gilt die Anfrage als fehlgeschlagen
     llm_max_attempts: int = 3
 
