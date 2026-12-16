@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from app import db
 from app.answer.ask import AnswerError, answer_question
 from app.bible import store as bible
+from app.bible import world_store as world
 from app.bible.extract import ChatClient
 from app.bible.graph import graph_data
 from app.bible.job import BibleJob
@@ -307,7 +308,8 @@ def bible_run(
         raise HTTPException(status_code=409, detail="Alle Kapitel sind gelesen, nichts zu tun")
     if request.app.state.summary_job.running():
         raise HTTPException(status_code=409, detail="Gerade werden Kapitel zusammengefasst; danach erneut starten")
-    if not _job(request).start(ids, focus):
+    force = focus is None and (chapter_id is not None or everything)
+    if not _job(request).start(ids, focus, force):
         raise HTTPException(status_code=409, detail="Es läuft schon ein Lesedurchgang")
     return _job(request).snapshot()
 
@@ -445,6 +447,130 @@ def merge_figure(conn: Conn, figure_id: int, merge: Merge) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Figur nicht gefunden") from None
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+# --- Story-Bibel: Orte, Ereignisse, Merkmale, Widersprüche (app/bible/world_store.py) ------------
+
+class PlaceChange(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    status: Status | None = None
+
+
+class EventChange(BaseModel):
+    status: Status | None = None
+    summary: str | None = Field(default=None, max_length=1000)
+    story_time: str | None = Field(default=None, max_length=200)
+
+
+class FactChange(BaseModel):
+    status: Status
+
+
+class ContradictionOk(BaseModel):
+    figure_id: int
+    attribute: str = Field(max_length=100)
+
+
+StatusFilter = Literal["open", "all", "proposed", "confirmed", "rejected"]
+
+
+@router.get("/places")
+def places(conn: Conn, status: StatusFilter = "open") -> list[dict]:
+    return world.place_list(conn, status)
+
+
+@router.get("/places/{place_id}")
+def place(conn: Conn, place_id: int) -> dict[str, Any]:
+    try:
+        return world.place_detail(conn, place_id)
+    except world.NotFound:
+        raise HTTPException(status_code=404, detail="Ort nicht gefunden") from None
+
+
+@router.patch("/places/{place_id}")
+def change_place(conn: Conn, place_id: int, change: PlaceChange) -> dict[str, Any]:
+    try:
+        if change.name is not None:
+            world.rename_place(conn, place_id, change.name)
+        if change.status is not None:
+            world.set_status(conn, "place", place_id, change.status)
+        return world.place_detail(conn, place_id)
+    except world.NotFound:
+        raise HTTPException(status_code=404, detail="Ort nicht gefunden") from None
+    except world.NameTaken as exc:
+        raise HTTPException(status_code=409, detail=f"Der Name gehört schon zum Ort „{exc.figure_name}“. "
+                                                    "Sollen beide zusammengeführt werden?") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@router.post("/places/{place_id}/merge")
+def merge_place(conn: Conn, place_id: int, merge: Merge) -> dict[str, Any]:
+    """place_id geht in merge.into auf; Antwort ist der zusammengeführte Ort."""
+    try:
+        world.merge_places(conn, place_id, merge.into)
+        return world.place_detail(conn, merge.into)
+    except world.NotFound:
+        raise HTTPException(status_code=404, detail="Ort nicht gefunden") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@router.get("/events")
+def events(conn: Conn, start: int | None = None, until: int | None = None, figure_id: int | None = None,
+           place_id: int | None = None, status: StatusFilter = "open") -> list[dict]:
+    """Ereignisse in Buchreihenfolge; start/until sind Kapitelnummern."""
+    return world.event_list(conn, start=start, until=until, figure_id=figure_id, place_id=place_id, status=status)
+
+
+@router.patch("/events/{event_id}")
+def change_event(conn: Conn, event_id: int, change: EventChange) -> dict[str, Any]:
+    """Status setzen oder Text und Zeitangabe ändern (eine Änderung bestätigt das Ereignis)."""
+    try:
+        if change.summary is not None or change.story_time is not None:
+            world.edit_event(conn, event_id, summary=change.summary, story_time=change.story_time)
+        if change.status is not None:
+            world.set_status(conn, "event", event_id, change.status)
+    except world.NotFound:
+        raise HTTPException(status_code=404, detail="Ereignis nicht gefunden") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return next(e for e in world.event_list(conn, status="all") if e["id"] == event_id)
+
+
+@router.patch("/facts/{fact_id}")
+def change_fact(conn: Conn, fact_id: int, change: FactChange) -> dict[str, Any]:
+    try:
+        world.set_status(conn, "fact", fact_id, change.status)
+    except world.NotFound:
+        raise HTTPException(status_code=404, detail="Merkmal nicht gefunden") from None
+    return {"id": fact_id, "status": change.status}
+
+
+@router.get("/contradictions")
+def contradictions(conn: Conn) -> list[dict]:
+    """Feste Merkmale einer Figur mit Werten, die nicht zueinander passen."""
+    return world.contradictions(conn)
+
+
+@router.post("/facts/{fact_id}/correct")
+def fact_correct(conn: Conn, fact_id: int) -> dict[str, Any]:
+    """„Dieser Wert stimmt“: bestätigen und die unverträglichen Werte desselben Merkmals verwerfen."""
+    try:
+        world.resolve_contradiction(conn, fact_id)
+    except world.NotFound:
+        raise HTTPException(status_code=404, detail="Merkmal nicht gefunden") from None
+    return {"id": fact_id, "status": "confirmed"}
+
+
+@router.post("/contradictions/ok")
+def contradiction_ok(conn: Conn, body: ContradictionOk) -> dict[str, Any]:
+    """„Kein Widerspruch“ für die jetzigen Werte dieses Merkmals."""
+    try:
+        world.accept_contradiction(conn, body.figure_id, body.attribute)
+    except world.NotFound:
+        raise HTTPException(status_code=404, detail="Merkmal nicht gefunden") from None
+    return {"figure_id": body.figure_id, "attribute": body.attribute}
 
 
 def _llm_factory(settings: Settings) -> Callable[[], ChatClient]:

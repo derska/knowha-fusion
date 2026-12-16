@@ -244,7 +244,7 @@ Die Nummern bleiben erhalten, damit die Herkunft nachvollziehbar ist. Die Ticket
 | KH-005 Hybride Suche | übernehmen, vereinfachen | FTS5 in derselben Datei. Das Synchronisieren zweier Speicher entfällt |
 | KH-006 Retrieval-Pipeline | übernehmen, erweitern | dazu Zitatprüfung der Antwort (duke) und Kapitel-Filter |
 | KH-007 Kapitelzusammenfassungen | übernehmen, ändern | in der DB statt als Markdown-Dateien, in der Oberfläche bearbeitbar. Umgesetzt 2026-12-16 (Tabelle `summary`, Ansicht „Kapitel“, als Quelle in den Antworten); das Kriterium „Testkatalog-Kategorie zusammenhang verbessert sich“ entfällt mit dem Katalog |
-| KH-008 Story-Bibel | übernehmen, ändern | Muster Vorschlag → Beleg → Bestätigung aus duke. Papyrus-Daten später als optionale Quelle |
+| KH-008 Story-Bibel | übernehmen, ändern | Muster Vorschlag → Beleg → Bestätigung aus duke. Papyrus-Daten später als optionale Quelle. Teil 2 umgesetzt 2026-12-16: Orte, Ereignisse, Merkmale in einem zweiten Durchgang je Kapitel (`welt-1`, Migration 0008), Widersprüche regelbasiert bei festen Merkmalen von Figuren |
 | KH-009 Gesprächsverlauf | übernehmen | unverändert (Could) |
 | KH-010 Betrieb, Modelle, GPU | übernehmen, ändern | strata statt LM Studio, Modellwahl mit Katalog, Messwerte für Abschnitt 4 |
 | KH-011 DEV/PROD | übernehmen, ändern | Kustomize-Teil ist erledigt und wird übernommen. LM Studio wird zu strata. DEV und PROD nutzen denselben strata-Host. Die Trennung „Antwortqualität nur auf PROD messbar“ entfällt. |

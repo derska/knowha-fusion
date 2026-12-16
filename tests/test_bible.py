@@ -8,7 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import db, main
-from app.bible import store
+from app.bible import store, world_store
+from app.bible.world import extract_world, known_names
 from app.bible.extract import (PROMPT_VERSION, ExtractError, Extraction, extract_chapter, parse_answer,
                                split_parts)
 from app.bible.quotes import locate, name_key, quote_in_text
@@ -52,23 +53,32 @@ ANSWERS = {
 }
 
 
-class FakeModel:
-    """Antwortet je nach Kapiteltitel im Prompt; zählt Aufrufe."""
+EMPTY_WORLD = {"orte": [], "ereignisse": [], "merkmale": []}
 
-    def __init__(self, answers=None, fail=None, finish=None):
+
+class FakeModel:
+    """Antwortet je nach Kapiteltitel im Prompt; zählt Aufrufe. Figuren-Aufrufe stehen in calls, Aufrufe für Orte,
+    Ereignisse und Merkmale (schema_name „welt“) in world_calls und werden aus world beantwortet."""
+
+    def __init__(self, answers=None, fail=None, finish=None, world=None):
         self.answers = answers if answers is not None else ANSWERS
+        self.world = world or {}
         self.fail = fail or set()
         self.finish = finish
         self.calls = []
+        self.world_calls = []
         self.prompts = []
 
     def chat(self, system, user, **kw):
         title = re.search(r"Kapitel \d+ „([^“]+)“", user).group(1)
-        self.calls.append(title)
+        is_world = kw.get("schema_name") == "welt"
+        (self.world_calls if is_world else self.calls).append(title)
         self.prompts.append(user)
         if title in self.fail:
             raise LLMError("LLM-Endpunkt nicht erreichbar (ConnectionRefusedError)")
-        return LLMResult(text=json.dumps(self.answers.get(title, {"figuren": [], "beziehungen": []})),
+        answer = (self.world.get(title, EMPTY_WORLD) if is_world
+                  else self.answers.get(title, {"figuren": [], "beziehungen": []}))
+        return LLMResult(text=json.dumps(answer),
                          reasoning="…", model="testmodell", tokens_in=10, tokens_out=20, duration_ms=5, attempts=1,
                          finish_reason=self.finish)
 
@@ -83,17 +93,24 @@ def conn(tmp_path):
 
 
 def read(conn, model=None, titles=None):
+    """Wie ein Lauf: je Kapitel erst Figuren, dann Orte, Ereignisse und Merkmale."""
     model = model or FakeModel()
     for row in conn.execute("SELECT * FROM chapter ORDER BY ordinal").fetchall():
         if titles and row["title"] not in titles:
             continue
+        paragraphs = chapter_paragraphs(row["text"])
         try:
             ex = extract_chapter(conn, model, model="testmodell", ordinal=row["ordinal"], title=row["title"],
-                                 paragraphs=chapter_paragraphs(row["text"]))
+                                 paragraphs=paragraphs)
+            store.apply_extraction(conn, row["id"], row["content_hash"], ex)
         except ExtractError as exc:
             store.record_error(conn, row["id"], row["content_hash"], str(exc))
-            continue
-        store.apply_extraction(conn, row["id"], row["content_hash"], ex)
+        try:
+            wx = extract_world(conn, model, model="testmodell", ordinal=row["ordinal"], title=row["title"],
+                               paragraphs=paragraphs, names=known_names(conn, row["id"]))
+            world_store.apply_world(conn, row["id"], row["content_hash"], wx)
+        except ExtractError as exc:
+            world_store.record_error(conn, row["id"], row["content_hash"], str(exc))
     return model
 
 
@@ -210,7 +227,9 @@ def test_errors_are_recorded_and_chapter_is_read_again(conn):
     assert overview["chapters"]["errors"] == 1 and overview["chapters"]["current"] == 2
     assert "nicht erreichbar" in overview["chapter_errors"][0]["error"]
     assert [r["title"] for r in store.chapters_to_read(conn)] == [K2]
-    assert conn.execute("SELECT count(*) FROM llm_call WHERE error IS NOT NULL").fetchone()[0] == 1
+    # je Durchgang ein Fehler: Figuren, dann Orte und Ereignisse
+    assert conn.execute("SELECT count(*) FROM llm_call WHERE error IS NOT NULL").fetchone()[0] == 2
+    assert len(overview["chapter_errors"]) == 2
 
 
 def test_truncated_answer_is_an_error(conn):

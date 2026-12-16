@@ -15,6 +15,8 @@
     <a href="#kapitel" data-nav="summaries">Kapitel</a>
     <a href="#figuren" data-nav="figures">Figuren</a>
     <a href="#beziehungen" data-nav="graph">Beziehungen</a>
+    <a href="#orte" data-nav="places">Orte</a>
+    <a href="#ereignisse" data-nav="events">Ereignisse</a>
   </nav>
 </header>
 
@@ -181,8 +183,9 @@
 
   <section class="view panel" id="view-figures" data-view="figures" aria-labelledby="figures-title" hidden>
     <h1 id="figures-title">Figuren und Beziehungen</h1>
-    <p class="hint">Das lokale Sprachmodell liest Kapitel für Kapitel und schlägt Figuren und ihre Beziehungen vor,
-      jede Angabe mit einem Zitat als Beleg. Angaben, deren Zitat nicht im Kapitel steht, werden verworfen.
+    <p class="hint">Das lokale Sprachmodell liest Kapitel für Kapitel in zwei Durchgängen: zuerst Figuren und ihre
+      Beziehungen, dann Orte, Ereignisse und Merkmale der Figuren (Augenfarbe, Herkunft …). Jede Angabe kommt mit
+      einem Zitat als Beleg; Angaben, deren Zitat nicht im Kapitel steht, werden verworfen.
       Du entscheidest: bestätigen, verwerfen, umbenennen oder zwei Einträge zusammenführen.</p>
 
     <div class="preview bible-run">
@@ -205,6 +208,13 @@
       <ul id="bible-errors" class="warn-list" hidden></ul>
     </div>
 
+    <section id="contradictions" class="contradictions" aria-labelledby="contradictions-title" hidden>
+      <h2 id="contradictions-title">Mögliche Widersprüche</h2>
+      <p class="hint small-text">Dieselbe Figur hat bei einem festen Merkmal Werte, die nicht zueinander passen.
+        Merkmale, die sich ändern dürfen (Alter, Wohnort, Beruf …), warnen nicht.</p>
+      <ul id="contradiction-list" class="contradiction-list"></ul>
+    </section>
+
     <div class="results-head">
       <p id="figures-summary" class="summary" aria-live="polite"></p>
       <fieldset id="figure-filter" class="sort">
@@ -223,6 +233,51 @@
     <ul id="figure-list" class="figure-list"></ul>
 
     <article id="figure-detail" class="figure-detail" hidden aria-live="polite"></article>
+  </section>
+
+  <section class="view panel" id="view-places" data-view="places" aria-labelledby="places-title" hidden>
+    <h1 id="places-title">Orte</h1>
+    <p class="hint">Schauplätze, die das Modell beim Lesen vorgeschlagen hat, jeder mit Belegen. Bezeichnungen wie
+      „die Küche“ gelten nur im eigenen Kapitel; meinen zwei Einträge denselben Ort, führe sie zusammen.
+      Gelesen wird unter „Figuren“ mit „Lesen lassen“.</p>
+    <div class="results-head">
+      <p id="places-summary" class="summary" aria-live="polite"></p>
+      <fieldset id="place-filter" class="sort">
+        <legend>Zeigen</legend>
+        <label><input type="radio" name="place-status" value="open" checked> offen und bestätigt</label>
+        <label><input type="radio" name="place-status" value="proposed"> nur Vorschläge</label>
+        <label><input type="radio" name="place-status" value="confirmed"> bestätigt</label>
+        <label><input type="radio" name="place-status" value="rejected"> verworfen</label>
+      </fieldset>
+    </div>
+    <ul id="place-list" class="figure-list"></ul>
+    <article id="place-detail" class="figure-detail" hidden aria-live="polite"></article>
+  </section>
+
+  <section class="view panel" id="view-events" data-view="events" aria-labelledby="events-title" hidden>
+    <h1 id="events-title">Ereignisse</h1>
+    <p class="hint">Die wichtigsten Ereignisse in der Reihenfolge des Buchs, mit Beteiligten, Ort und Zeitangabe aus dem
+      Text. Bestätigte und geänderte Ereignisse bleiben, wenn ein Kapitel neu gelesen wird.
+      Gelesen wird unter „Figuren“ mit „Lesen lassen“.</p>
+    <div class="results-head event-filters">
+      <label class="option">von Kapitel
+        <select id="event-start" class="field"><option value="">Anfang</option></select>
+      </label>
+      <label class="option">bis Kapitel
+        <select id="event-until" class="field"><option value="">Ende</option></select>
+      </label>
+      <label class="option">Figur
+        <select id="event-figure" class="field"><option value="">alle</option></select>
+      </label>
+      <fieldset id="event-filter" class="sort">
+        <legend>Zeigen</legend>
+        <label><input type="radio" name="event-status" value="open" checked> offen und bestätigt</label>
+        <label><input type="radio" name="event-status" value="proposed"> nur Vorschläge</label>
+        <label><input type="radio" name="event-status" value="rejected"> verworfen</label>
+      </fieldset>
+    </div>
+    <p id="events-summary" class="summary" aria-live="polite"></p>
+    <ol id="event-list" class="event-list"></ol>
   </section>
 
   <section class="view panel" id="view-graph" data-view="graph" aria-labelledby="graph-title" hidden>

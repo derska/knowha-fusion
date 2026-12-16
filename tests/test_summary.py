@@ -224,7 +224,7 @@ def test_answer_prompt_contains_overview_and_respects_until(conn):
     assert "[K1] Kapitel 1 „Der Leuchtturm von Kranichsand“\nIlka kommt nach Kranichsand" in prompt
     assert "[K3]" not in prompt  # nur bis Kapitel 2
     assert [s["ordinal"] for s in res["summaries"]] == [1, 2]
-    assert "[K]" in ask.SYSTEM and ask.PROMPT_VERSION == "antwort-2"
+    assert "[K]" in ask.SYSTEM and ask.PROMPT_VERSION == "antwort-3"
 
 
 def test_overview_question_goes_to_model_without_passages(conn):

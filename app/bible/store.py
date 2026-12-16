@@ -16,6 +16,7 @@ from typing import Any
 
 from app.bible.extract import PROMPT_VERSION, TIMES, Extraction, Focus
 from app.bible.quotes import comparable, is_descriptor, locate, name_key
+from app.bible.world import PROMPT_VERSION as WORLD_VERSION
 from app.search.passages import chapter_paragraphs
 
 STATUSES = ("proposed", "confirmed", "rejected")
@@ -52,33 +53,66 @@ def _usable(alias: str) -> bool:
 
 # --- Lesestand der Kapitel --------------------------------------------------------------------
 
+# Ein Kapitel wird in zwei Durchgängen gelesen: Figuren und Beziehungen (bible_reading, PROMPT_VERSION), danach Orte,
+# Ereignisse und Merkmale (world_reading, WORLD_VERSION). Ein Kapitel ist aktuell, wenn beide aktuell sind.
+_STALE = ("{t}.chapter_id IS NULL OR {t}.content_hash <> c.content_hash OR {t}.prompt_version <> ? "
+          "OR {t}.status = 'error'")
+_READINGS = ("FROM chapter c LEFT JOIN bible_reading b ON b.chapter_id = c.id "
+             "LEFT JOIN world_reading w ON w.chapter_id = c.id")
+
+
 def chapters_to_read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Kapitel, die noch nie, mit anderem Text, mit anderem Prompt oder mit Fehler gelesen wurden."""
+    """Kapitel, bei denen ein Durchgang noch nie, mit anderem Text, mit anderem Prompt oder mit Fehler lief."""
     return conn.execute(
-        "SELECT c.id, c.ordinal, c.title FROM chapter c LEFT JOIN bible_reading b ON b.chapter_id = c.id "
-        "WHERE b.chapter_id IS NULL OR b.content_hash <> c.content_hash OR b.prompt_version <> ? "
-        "OR b.status = 'error' ORDER BY c.ordinal", (PROMPT_VERSION,)).fetchall()
+        f"SELECT c.id, c.ordinal, c.title {_READINGS} WHERE ({_STALE.format(t='b')}) OR ({_STALE.format(t='w')}) "
+        "ORDER BY c.ordinal", (PROMPT_VERSION, WORLD_VERSION)).fetchall()
+
+
+def figures_stale(conn: sqlite3.Connection, chapter_id: int) -> bool:
+    row = conn.execute(f"SELECT {_STALE.format(t='b')} {_READINGS} WHERE c.id = ?",
+                       (PROMPT_VERSION, chapter_id)).fetchone()
+    return bool(row and row[0])
 
 
 def overview(conn: sqlite3.Connection) -> dict[str, Any]:
-    row = conn.execute(
-        "SELECT count(*) AS total, "
-        "coalesce(sum(b.status = 'ok' AND b.content_hash = c.content_hash AND b.prompt_version = ?), 0) AS current, "
-        "coalesce(sum(b.status = 'ok' AND (b.content_hash <> c.content_hash OR b.prompt_version <> ?)), 0) "
-        "AS outdated, "
-        "coalesce(sum(b.status = 'error'), 0) AS errors, coalesce(sum(b.chapter_id IS NULL), 0) AS unread, "
-        "coalesce(sum(CASE WHEN b.status = 'ok' THEN b.dropped END), 0) AS dropped, "
-        "sum(CASE WHEN b.status = 'ok' THEN b.duration_ms END) AS duration_ms "
-        "FROM chapter c LEFT JOIN bible_reading b ON b.chapter_id = c.id", (PROMPT_VERSION, PROMPT_VERSION)).fetchone()
+    from app.bible import world_store
+    rows = conn.execute(
+        f"SELECT c.id, c.ordinal, c.title, c.content_hash, b.status AS b_status, b.content_hash AS b_hash, "
+        "b.prompt_version AS b_version, b.error AS b_error, b.dropped AS b_dropped, b.duration_ms AS b_ms, "
+        "w.status AS w_status, w.content_hash AS w_hash, w.prompt_version AS w_version, w.error AS w_error, "
+        f"w.dropped AS w_dropped, w.duration_ms AS w_ms {_READINGS} ORDER BY c.ordinal").fetchall()
+    chapters = {"total": len(rows), "current": 0, "outdated": 0, "errors": 0, "unread": 0, "dropped": 0,
+                "duration_ms": None}
+    errors = []
+    for r in rows:
+        ok_b = r["b_status"] == "ok" and r["b_hash"] == r["content_hash"] and r["b_version"] == PROMPT_VERSION
+        ok_w = r["w_status"] == "ok" and r["w_hash"] == r["content_hash"] and r["w_version"] == WORLD_VERSION
+        if "error" in (r["b_status"], r["w_status"]):
+            chapters["errors"] += 1
+        elif ok_b and ok_w:
+            chapters["current"] += 1
+        elif r["b_status"] is None and r["w_status"] is None:
+            chapters["unread"] += 1
+        else:
+            chapters["outdated"] += 1
+        for prefix, status in (("b", r["b_status"]), ("w", r["w_status"])):
+            if status == "ok":
+                chapters["dropped"] += r[f"{prefix}_dropped"] or 0
+                if r[f"{prefix}_ms"] is not None:
+                    chapters["duration_ms"] = (chapters["duration_ms"] or 0) + r[f"{prefix}_ms"]
+        for label, status, error in (("Figuren", r["b_status"], r["b_error"]),
+                                     ("Orte und Ereignisse", r["w_status"], r["w_error"])):
+            if status == "error":
+                errors.append({"chapter_id": r["id"], "ordinal": r["ordinal"], "title": r["title"],
+                               "error": f"{label}: {error}"})
     counts = {t: {s: 0 for s in STATUSES} for t in ("figure", "relation")}
     for table in counts:
         for status, n in conn.execute(f"SELECT status, count(*) FROM {table} GROUP BY status"):
             counts[table][status] = n
-    errors = [dict(r) for r in conn.execute(
-        "SELECT c.id AS chapter_id, c.ordinal, c.title, b.error FROM bible_reading b "
-        "JOIN chapter c ON c.id = b.chapter_id WHERE b.status = 'error' ORDER BY c.ordinal")]
-    return {"chapters": dict(row), "figures": counts["figure"], "relations": counts["relation"],
-            "chapter_errors": errors}
+    world = world_store.counts(conn)
+    return {"chapters": chapters, "figures": counts["figure"], "relations": counts["relation"],
+            "places": world["place"], "events": world["event"], "facts": world["fact"],
+            "contradictions": len(world_store.contradictions(conn)), "chapter_errors": errors}
 
 
 def record_error(conn: sqlite3.Connection, chapter_id: int, content_hash: str, error: str) -> None:
@@ -152,7 +186,8 @@ def cleanup(conn: sqlite3.Connection) -> None:
                  "AND NOT EXISTS (SELECT 1 FROM evidence e WHERE e.relation_id = relation.id)")
     conn.execute("DELETE FROM figure WHERE status = 'proposed' "
                  "AND NOT EXISTS (SELECT 1 FROM evidence e WHERE e.figure_id = figure.id) "
-                 "AND NOT EXISTS (SELECT 1 FROM relation r WHERE r.from_id = figure.id OR r.to_id = figure.id)")
+                 "AND NOT EXISTS (SELECT 1 FROM relation r WHERE r.from_id = figure.id OR r.to_id = figure.id) "
+                 "AND NOT EXISTS (SELECT 1 FROM fact x WHERE x.figure_id = figure.id)")
 
 
 def apply_extraction(conn: sqlite3.Connection, chapter_id: int, content_hash: str,
@@ -445,6 +480,9 @@ def split_figure(conn: sqlite3.Connection, figure_id: int, *, alias_ids: list[in
         for chapter_id in chapter_ids:
             conn.execute("UPDATE evidence SET figure_id = ? WHERE figure_id = ? AND chapter_id = ?",
                          (target, figure_id, chapter_id))
+        if chapter_ids:
+            from app.bible import world_store
+            world_store.move_figure_data(conn, figure_id, target, list(chapter_ids))
         for relation_id in relation_ids:
             rel = conn.execute("SELECT * FROM relation WHERE id = ? AND (from_id = ? OR to_id = ?)",
                                (relation_id, figure_id, figure_id)).fetchone()
@@ -466,6 +504,8 @@ def merge_figures(conn: sqlite3.Connection, source_id: int, target_id: int) -> N
             raise NotFound("Figur nicht gefunden")
         conn.execute("UPDATE figure_alias SET figure_id = ? WHERE figure_id = ?", (target_id, source_id))
         conn.execute("UPDATE evidence SET figure_id = ? WHERE figure_id = ?", (target_id, source_id))
+        from app.bible import world_store
+        world_store.move_figure_data(conn, source_id, target_id)
         if not rows[target_id]["description"] and rows[source_id]["description"]:
             conn.execute("UPDATE figure SET description = ? WHERE id = ?", (rows[source_id]["description"], target_id))
         for rel in conn.execute("SELECT * FROM relation WHERE from_id = ? OR to_id = ?",
@@ -557,5 +597,7 @@ def figure_detail(conn: sqlite3.Connection, figure_id: int) -> dict[str, Any]:
     names = [{"id": a["id"], "alias": a["alias"], "chapter_ordinal": a["ordinal"]} for a in conn.execute(
         "SELECT a.id, a.alias, a.alias_key, c.ordinal FROM figure_alias a LEFT JOIN chapter c ON c.id = a.chapter_id "
         "WHERE a.figure_id = ? ORDER BY a.id", (figure_id,)) if a["alias_key"] != name_key(row["name"])]
+    from app.bible import world_store
     return {**dict(row), "aliases": _aliases(conn, figure_id).get(figure_id, []), "names": names,
-            "evidence": _evidence_rows(conn, "figure_id", figure_id), "relations": relations}
+            "evidence": _evidence_rows(conn, "figure_id", figure_id), "relations": relations,
+            **world_store.figure_world(conn, figure_id)}

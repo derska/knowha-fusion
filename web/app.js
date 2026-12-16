@@ -427,8 +427,9 @@ async function loadBible() {
           text += ` Bisher ${de(ch.dropped)} Angaben ohne Beleg verworfen${avg}.`;
         }
         if (job.finished_at) {
-          text += ` Letzter Lauf${job.focus ? ` (gezielt für ${job.focus})` : ""}: ${de(job.done)} Kapitel gelesen, dabei ${de(job.figures)} Angaben zu Figuren und ` +
-            `${de(job.relations)} zu Beziehungen übernommen, ${de(job.dropped)} ohne Beleg verworfen.`;
+          const world = job.focus ? "" : `, ${de(job.places)} zu Orten, ${de(job.events)} Ereignisse, ${de(job.facts)} Merkmale`;
+          text += ` Letzter Lauf${job.focus ? ` (gezielt für ${job.focus})` : ""}: ${de(job.done)} Kapitel gelesen, dabei ${de(job.figures)} Angaben zu Figuren, ` +
+            `${de(job.relations)} zu Beziehungen${world} übernommen, ${de(job.dropped)} ohne Beleg verworfen.`;
         }
         state.textContent = text;
       }
@@ -436,6 +437,7 @@ async function loadBible() {
         bibleWasRunning = false;
         loadFigures();
         fillPersonList();
+        loadContradictions();
         if (selectedFigure) showFigure(selectedFigure, false);
       }
     }
@@ -992,6 +994,8 @@ async function renderFigure(f, notice) {
   });
   parts.push(addBtn);
 
+  parts.push(...figureWorldParts(f, msg));
+
   parts.push(el("h3", `Belege (${de(f.evidence.length)})`));
   parts.push(f.evidence.length ? evidenceList(f.evidence)
     : el("p", "Keine eigenen Belege (mehr). Die Figur bleibt, weil du über sie entschieden hast oder eine Beziehung auf sie verweist.", "muted"));
@@ -1040,6 +1044,403 @@ function openFigures() {
   fillChapterFilter();
   loadBible();
   loadFigures();
+  loadContradictions();
+}
+
+// --- Orte, Ereignisse, Merkmale und Widersprüche (Story-Bibel Teil 2) --------------------------
+
+let selectedPlace = null;
+let placeToken = 0;
+let eventsToken = 0;  // schnelle Filterwechsel: nur die Antwort auf die letzte Anfrage zeigen
+let placesToken = 0;
+const countWord = (n, one, many) => `${de(n)} ${n === 1 ? one : many}`;
+
+function openFigureFrom(id) {
+  location.hash = "#figuren";
+  showFigure(id);
+}
+
+function statusButtons(status, set) {
+  const out = [];
+  if (status !== "confirmed") out.push(actionButton("Bestätigen", () => set("confirmed")));
+  if (status !== "rejected") out.push(actionButton("Verwerfen", () => set("rejected")));
+  if (status !== "proposed") out.push(actionButton("Wieder als Vorschlag", () => set("proposed")));
+  return out;
+}
+
+function beleg(label, items) {
+  const d = el("details", null, "tips");
+  d.append(el("summary", `${label} (${de(items.length)})`), evidenceList(items));
+  return d;
+}
+
+// Nach einer Entscheidung: alles auffrischen, was davon abhängt
+function worldChanged() {
+  loadContradictions();
+  loadBible();
+  if (location.hash === "#figuren" && selectedFigure) showFigure(selectedFigure, false);
+  if (location.hash === "#orte") { loadPlaces(); if (selectedPlace) showPlace(selectedPlace, false); }
+  if (location.hash === "#ereignisse") loadEvents();
+}
+
+async function worldAction(request, msg) {
+  try {
+    await request();
+    worldChanged();
+  } catch (e) {
+    warn(msg, e.message);
+  }
+}
+
+// Eine Warnung: Figur, Merkmal, die Werte mit Belegen, Entscheidung
+function contradictionItem(c, showName = true) {
+  const li = el("li", null, "contradiction");
+  const msg = el("p", null, "summary");
+  const head = el("p", null, "contradiction-head");
+  if (showName) {
+    const who = el("button", c.figure_name, "link-btn");
+    who.type = "button";
+    who.addEventListener("click", () => openFigureFrom(c.figure_id));
+    head.append(who, ": ");
+  }
+  head.append(el("strong", c.attribute), ` hat ${de(c.values.length)} Werte, die nicht zueinander passen`);
+  const values = el("ul", null, "contradiction-values");
+  for (const v of c.values) {
+    const item = document.createElement("li");
+    const line = el("p", null, "relation-line");
+    line.append(el("strong", v.value), " ", badge(v.status));
+    const right = actionButton("Das stimmt", () => worldAction(
+      () => sendJson(`api/facts/${v.fact_id}/correct`, "POST"), msg));
+    right.title = "Diesen Wert bestätigen, die anderen verwerfen";
+    line.append(" ", right);
+    item.append(line);
+    if (v.evidence.length) item.append(evidenceList(v.evidence));
+    values.append(item);
+  }
+  const ok = actionButton("Kein Widerspruch", () => worldAction(
+    () => sendJson("api/contradictions/ok", "POST", { figure_id: c.figure_id, attribute: c.attribute }), msg));
+  ok.title = "Die Werte passen zusammen. Die Warnung kommt wieder, wenn ein neuer Wert dazukommt.";
+  const act = el("div", null, "actions");
+  act.append(ok);
+  li.append(head, values, act, msg);
+  return li;
+}
+
+async function loadContradictions() {
+  const box = $("contradictions");
+  try {
+    const items = await getJson("api/contradictions");
+    box.hidden = items.length === 0;
+    $("contradictions-title").textContent = `Mögliche Widersprüche (${de(items.length)})`;
+    $("contradiction-list").replaceChildren(...items.map((c) => contradictionItem(c)));
+  } catch (e) {
+    box.hidden = false;
+    $("contradiction-list").replaceChildren(el("li", `Widersprüche nicht lesbar: ${e.message}`, "warn"));
+  }
+}
+
+// Merkmale und Ereignisse in der Ansicht einer Figur
+function figureWorldParts(f, msg) {
+  const parts = [];
+  parts.push(el("h3", `Merkmale (${de(f.facts.length)})`));
+  if (f.contradictions.length) {
+    const ul = el("ul", null, "contradiction-list");
+    ul.append(...f.contradictions.map((c) => contradictionItem(c, false)));
+    parts.push(ul);
+  }
+  if (!f.facts.length) parts.push(el("p", "Keine. Merkmale kommen aus dem zweiten Lesedurchgang.", "muted"));
+  const list = el("ul", null, "relations");
+  for (const x of f.facts) {
+    const li = document.createElement("li");
+    const line = el("p", null, "relation-line");
+    line.append(`${x.attribute}: `, el("strong", x.value), " ", badge(x.status));
+    if (x.first_chapter) line.append(" ", el("span", `ab Kap. ${x.first_chapter}`, "muted small-text"));
+    if (x.changeable) line.append(" ", el("span", "darf sich ändern", "muted small-text"));
+    const act = el("span", null, "relation-actions");
+    act.append(...statusButtons(x.status, (status) => worldAction(
+      () => sendJson(`api/facts/${x.id}`, "PATCH", { status }), msg)));
+    li.append(line, act);
+    if (x.evidence.length) li.append(beleg("Belege", x.evidence));
+    list.append(li);
+  }
+  parts.push(list);
+  parts.push(el("h3", `Ereignisse (${de(f.events.length)})`));
+  if (!f.events.length) parts.push(el("p", "Keine.", "muted"));
+  else {
+    const ol = el("ol", null, "event-list compact");
+    ol.append(...f.events.map((e) => eventItem(e, { compact: true, hideFigure: f.id })));
+    parts.push(ol);
+  }
+  return parts;
+}
+
+// --- Ereignisse ---
+
+function eventItem(e, { compact = false, hideFigure = null } = {}) {
+  const li = el("li", null, `event ${e.status}`);
+  const msg = el("p", null, "summary");
+  const where = el("p", `Kap. ${e.chapter_ordinal} · ${e.chapter_title} · Absatz ${e.paragraph}`, "where");
+  const link = el("a", "im Text zeigen");
+  link.href = `?${new URLSearchParams({ q: e.quote, mode: "exact", sort: "book" })}#suche`;
+  where.append(" · ", link);
+  const what = el("p", null, "event-summary");
+  what.append(el("strong", e.summary));
+  if (e.status !== "proposed") what.append(" ", badge(e.status));
+  const meta = el("p", null, "event-meta");
+  const bits = [];
+  if (e.story_time) bits.push(["Zeit: ", e.story_time]);
+  if (e.place_name) bits.push(["Ort: ", e.place_name]);
+  for (const [label, value] of bits) {
+    if (meta.childNodes.length) meta.append(" · ");
+    meta.append(label, value);
+  }
+  const people = e.figures.filter((p) => p.id !== hideFigure);
+  if (people.length || e.others.length) {
+    if (meta.childNodes.length) meta.append(" · ");
+    meta.append("Beteiligt: ");
+    people.forEach((p, i) => {
+      if (i) meta.append(", ");
+      const b = el("button", p.name, "link-btn");
+      b.type = "button";
+      b.addEventListener("click", () => openFigureFrom(p.id));
+      meta.append(b);
+    });
+    if (e.others.length) meta.append(people.length ? ", " : "", el("span", e.others.join(", "), "muted"));
+  }
+  li.append(where, what);
+  if (meta.childNodes.length) li.append(meta);
+  if (compact) return li;
+  const quote = el("details", null, "tips");
+  quote.append(el("summary", "Beleg"), el("blockquote", e.quote, "text"));
+  const act = el("div", null, "actions");
+  const set = (status) => worldAction(() => sendJson(`api/events/${e.id}`, "PATCH", { status }), msg);
+  act.append(...statusButtons(e.status, set));
+  const editBtn = actionButton("Ändern", () => {
+    editBtn.hidden = true;
+    const form = eventEditor(e, msg, () => { form.remove(); editBtn.hidden = false; });
+    act.after(form);
+    form.querySelector("input").focus();
+  });
+  act.append(editBtn);
+  li.append(quote, act, msg);
+  return li;
+}
+
+function eventEditor(e, msg, close) {
+  const form = el("form", null, "inline-form event-edit");
+  const field = (label, value, suffix, max) => {
+    const input = el("input", null, "field");
+    input.id = `event-${e.id}-${suffix}`;
+    input.value = value;
+    input.maxLength = max;
+    const l = el("label", label);
+    l.htmlFor = input.id;
+    form.append(l, input);
+    return input;
+  };
+  const summary = field("Was", e.summary, "summary", 1000);
+  const time = field("Zeit", e.story_time, "time", 200);
+  const save = el("button", "Speichern", "btn small");
+  save.type = "submit";
+  const cancel = actionButton("Abbrechen", close);
+  form.append(save, cancel);
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    worldAction(() => sendJson(`api/events/${e.id}`, "PATCH",
+      { summary: summary.value, story_time: time.value }), msg);
+  });
+  return form;
+}
+
+async function fillEventFilters() {
+  const start = $("event-start");
+  if (start.options.length > 1) return;
+  try {
+    const list = await chapters();
+    for (const select of [start, $("event-until")]) {
+      select.append(...list.map((c) => {
+        const o = el("option", `${c.ordinal}: ${c.title}`);
+        o.value = String(c.ordinal);
+        return o;
+      }));
+    }
+    const figs = await getJson("api/figures?status=open");
+    figs.sort((a, b) => a.name.localeCompare(b.name, "de"));
+    $("event-figure").append(...figureOptions(figs));
+  } catch (e) { /* Filter bleiben bei „alle“ */ }
+}
+
+async function loadEvents() {
+  const summary = $("events-summary");
+  const params = new URLSearchParams({
+    status: document.querySelector('input[name="event-status"]:checked')?.value || "open" });
+  for (const [key, id] of [["start", "event-start"], ["until", "event-until"], ["figure_id", "event-figure"]]) {
+    if ($(id).value) params.set(key, $(id).value);
+  }
+  const token = ++eventsToken;
+  try {
+    const items = await getJson(`api/events?${params}`);
+    if (token !== eventsToken) return;
+    summary.className = "summary";
+    summary.textContent = items.length ? `${countWord(items.length, "Ereignis", "Ereignisse")} in der Reihenfolge des Buchs`
+      : "Keine Ereignisse in dieser Auswahl. Gelesen wird unter „Figuren“ mit „Lesen lassen“.";
+    $("event-list").replaceChildren(...items.map((e) => eventItem(e)));
+  } catch (e) {
+    warn(summary, `Ereignisse nicht lesbar: ${e.message}`);
+  }
+}
+
+// --- Orte ---
+
+function placeItem(p) {
+  const li = document.createElement("li");
+  const b = el("button", null, "figure-btn");
+  b.type = "button";
+  b.setAttribute("aria-pressed", String(p.id === selectedPlace));
+  b.dataset.id = String(p.id);
+  const top = el("span", null, "figure-top");
+  top.append(el("span", p.name, "figure-name"));
+  if (p.status !== "proposed") top.append(badge(p.status));
+  const where = p.chapters ? `${de(p.chapters)} Kap., ab Kap. ${p.first_chapter}` : "ohne Beleg";
+  const events = p.events ? ` · ${countWord(p.events, "Ereignis", "Ereignisse")}` : "";
+  b.append(top, el("span", where + events, "figure-meta"));
+  if (p.aliases.length) b.append(el("span", `auch: ${p.aliases.join(", ")}`, "figure-meta"));
+  b.addEventListener("click", () => showPlace(p.id));
+  li.append(b);
+  return li;
+}
+
+async function loadPlaces() {
+  const summary = $("places-summary");
+  const status = document.querySelector('input[name="place-status"]:checked')?.value || "open";
+  const token = ++placesToken;
+  try {
+    const items = await getJson(`api/places?status=${status}`);
+    if (token !== placesToken) return;
+    summary.className = "summary";
+    summary.textContent = items.length ? `${countWord(items.length, "Ort", "Orte")}, häufige zuerst`
+      : status === "open" ? "Noch keine Orte. Gelesen wird unter „Figuren“ mit „Lesen lassen“."
+      : "Keine Orte in dieser Auswahl.";
+    $("place-list").replaceChildren(...items.map(placeItem));
+  } catch (e) {
+    warn(summary, `Orte nicht lesbar: ${e.message}`);
+  }
+}
+
+async function showPlace(id, scroll = true) {
+  selectedPlace = id;
+  for (const b of document.querySelectorAll("#place-list .figure-btn")) {
+    b.setAttribute("aria-pressed", String(Number(b.dataset.id) === id));
+  }
+  const box = $("place-detail");
+  box.hidden = false;
+  const token = ++placeToken;
+  try {
+    const p = await getJson(`api/places/${id}`);
+    if (token !== placeToken) return;
+    await renderPlace(p);
+    if (scroll) box.scrollIntoView({ block: "start", behavior: "smooth" });
+  } catch (e) {
+    box.replaceChildren(el("p", `Ort nicht lesbar: ${e.message}`, "warn"));
+  }
+}
+
+async function placeAction(request, msg) {
+  try {
+    const p = await request();
+    selectedPlace = p.id;
+    await renderPlace(p);
+    loadPlaces();
+  } catch (e) {
+    warn(msg, e.message);
+  }
+}
+
+async function renderPlace(p) {
+  const token = placeToken;
+  const msg = el("p", null, "summary");
+  msg.setAttribute("aria-live", "polite");
+  const head = el("div", null, "figure-head");
+  head.append(el("h2", p.name), badge(p.status));
+  const parts = [head];
+  if (p.aliases.length) parts.push(el("p", `Auch genannt: ${p.aliases.join(", ")}`, "muted"));
+  if (p.description) parts.push(el("p", p.description, "description"));
+  const patch = (body) => placeAction(() => sendJson(`api/places/${p.id}`, "PATCH", body), msg);
+  const decide = el("div", null, "actions");
+  decide.append(...statusButtons(p.status, (status) => patch({ status })));
+  parts.push(decide, msg);
+
+  const edit = el("details", null, "tips");
+  edit.append(el("summary", "Umbenennen oder zusammenführen"));
+  const rename = el("form", null, "inline-form");
+  const nameInput = el("input", null, "field");
+  nameInput.id = `place-rename-${p.id}`;
+  nameInput.value = p.name;
+  const nameLabel = el("label", "Name");
+  nameLabel.htmlFor = nameInput.id;
+  const renameBtn = el("button", "Umbenennen", "btn secondary small");
+  renameBtn.type = "submit";
+  rename.append(nameLabel, nameInput, renameBtn);
+  rename.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const name = nameInput.value.trim();
+    if (name && name !== p.name) patch({ name });
+  });
+  const merge = el("form", null, "inline-form");
+  const select = el("select", null, "field");
+  select.id = `place-merge-${p.id}`;
+  const mergeLabel = el("label", "Derselbe Ort wie");
+  mergeLabel.htmlFor = select.id;
+  const mergeBtn = el("button", "Zusammenführen", "btn secondary small");
+  mergeBtn.type = "submit";
+  let others = [];
+  try {
+    others = (await getJson("api/places?status=open")).filter((o) => o.id !== p.id);
+  } catch (e) { /* Auswahl bleibt leer */ }
+  others.sort((a, b) => a.name.localeCompare(b.name, "de") || (a.first_chapter ?? 0) - (b.first_chapter ?? 0));
+  select.append(...figureOptions(others));
+  mergeBtn.disabled = others.length === 0;
+  merge.append(mergeLabel, select, mergeBtn);
+  merge.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const target = select.selectedOptions[0];
+    if (!target) return;
+    if (!confirm(`„${p.name}“ mit „${target.textContent}“ zusammenführen? Namen, Belege und Ereignisse ` +
+                 `wandern zu „${target.textContent}“, dieser Eintrag verschwindet.`)) return;
+    placeAction(() => sendJson(`api/places/${p.id}/merge`, "POST", { into: Number(target.value) }), msg);
+  });
+  edit.append(rename, merge);
+  parts.push(edit);
+
+  parts.push(el("h3", `Ereignisse hier (${de(p.events.length)})`));
+  if (!p.events.length) parts.push(el("p", "Keine.", "muted"));
+  else {
+    const ol = el("ol", null, "event-list compact");
+    ol.append(...p.events.map((e) => eventItem(e, { compact: true })));
+    parts.push(ol);
+  }
+  parts.push(el("h3", `Belege (${de(p.evidence.length)})`));
+  parts.push(p.evidence.length ? evidenceList(p.evidence)
+    : el("p", "Keine eigenen Belege. Der Ort bleibt, weil du über ihn entschieden hast oder ein Ereignis dort spielt.", "muted"));
+  if (token !== placeToken) return;
+  $("place-detail").replaceChildren(...parts);
+}
+
+function setupWorld() {
+  $("place-filter").addEventListener("change", loadPlaces);
+  for (const id of ["event-start", "event-until", "event-figure", "event-filter"]) {
+    $(id).addEventListener("change", loadEvents);
+  }
+}
+
+function openPlaces() {
+  loadPlaces();
+  if (selectedPlace) showPlace(selectedPlace, false);
+}
+
+async function openEvents() {
+  await fillEventFilters();
+  loadEvents();
 }
 
 // --- Fragen: Antworten mit Fundstelle ----------------------------------------------------------
@@ -1858,10 +2259,11 @@ function setupGraph() {
   }, { passive: false });
 }
 
-// --- Ansichten: über die Adresse (#suche, #fragen, #kapitel, #figuren, #beziehungen), damit Zurück und Lesezeichen funktionieren ----
+// --- Ansichten: über die Adresse (#suche, #fragen, #kapitel, #figuren, #beziehungen, #orte, #ereignisse), damit Zurück und Lesezeichen funktionieren ----
 
 function showView() {
-  const views = { "#fragen": "ask", "#kapitel": "summaries", "#figuren": "figures", "#beziehungen": "graph" };
+  const views = { "#fragen": "ask", "#kapitel": "summaries", "#figuren": "figures", "#beziehungen": "graph",
+                  "#orte": "places", "#ereignisse": "events" };
   const view = views[location.hash] || "search";
   for (const node of document.querySelectorAll("[data-view]")) node.hidden = node.dataset.view !== view;
   for (const a of document.querySelectorAll("[data-nav]")) {
@@ -1871,6 +2273,8 @@ function showView() {
   if (view === "figures") openFigures();
   else clearTimeout(bibleTimer);
   if (view === "graph") loadGraph();
+  if (view === "places") openPlaces();
+  if (view === "events") openEvents();
   if (view === "ask") { fillAskUntil(); loadEmbeddings(); } else clearTimeout(embedTimer);
   if (view === "summaries") loadSummaries(true); else clearTimeout(summaryTimer);
 }
@@ -1881,6 +2285,7 @@ setupFigures();
 setupGraph();
 setupAsk();
 setupSummaries();
+setupWorld();
 window.addEventListener("hashchange", showView);
 showView();
 loadStatus();

@@ -1039,3 +1039,95 @@ body.graph-full-open .panel { -webkit-backdrop-filter: none; backdrop-filter: no
 .summary-area { display: block; width: 100%; margin-top: 0.6rem; line-height: 1.5; resize: vertical; }
 /* Zustand nicht nur über Farbe: der Text des Abzeichens sagt ihn */
 .badge.summary-check, .badge.summary-error { border-style: dashed; }
+
+/* --- Orte, Ereignisse, Widersprüche ---------------------------------------------------------- */
+
+.contradictions {
+  margin: 1rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-small);
+}
+
+.contradictions h2 {
+  margin: 0;
+  font-size: 1.1rem;
+  color: var(--warn);
+}
+
+.contradiction-list,
+.contradiction-values,
+.event-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.contradiction {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.contradiction:first-child { border-top: 0; }
+
+.contradiction-head { margin: 0 0 0.4rem; }
+
+.contradiction-values > li {
+  padding: 0.4rem 0 0.4rem 0.9rem;
+  border-left: 3px solid var(--warn);
+  margin: 0.4rem 0;
+}
+
+.contradiction-values .evidence li { padding: 0.4rem 0 0; border-top: 0; }
+
+.figure-detail .contradiction-list {
+  margin-bottom: 0.5rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-small);
+}
+
+.event-filters {
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.event-list > li {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.event-list .where {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.event-summary { margin: 0.2rem 0 0; }
+
+.event-meta {
+  margin: 0.2rem 0 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.event-meta .link-btn { font-size: inherit; }
+
+.event-list blockquote {
+  margin: 0.3rem 0 0;
+  padding-left: 0.9rem;
+  border-left: 3px solid var(--field-border);
+  max-width: 68ch;
+  font-family: var(--font-prose);
+  font-size: 1.075rem;
+  line-height: 1.6;
+}
+
+.event.rejected .event-summary strong { text-decoration: line-through; }
+
+.event-list.compact > li { padding: 0.5rem 0; }
+
+.event-filters select { max-width: 15rem; }
+
+/* in der Warnung steht der Wert schon über dem Beleg */
+.contradiction-values .evidence .note { display: none; }

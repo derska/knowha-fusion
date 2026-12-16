@@ -17,13 +17,14 @@ from typing import Any
 from app.answer.retrieve import Passage, Retrieval, retrieve
 from app.bible.extract import ChatClient
 from app.bible.graph import graph_data
+from app.bible.world_store import facts_for_answers
 from app.bible.quotes import locate
 from app.llm.client import LLMError, LLMResult
 from app.search.passages import QueryError
 from app.search.vectors import Semantic
 from app.summary import store as summary_store
 
-PROMPT_VERSION = "antwort-2"  # 2: Kapitelzusammenfassungen als Quelle [K3]
+PROMPT_VERSION = "antwort-3"  # 2: Kapitelzusammenfassungen als Quelle [K3]; 3: bestätigte Merkmale der Figuren
 PURPOSE = "antwort"
 MAX_TOKENS = 12_000  # die Denkphase zählt mit
 # Kapitelübersicht im Prompt: bei 14 Kapiteln à ≈ 2.000 Zeichen passen alle; sonst die wichtigsten zuerst
@@ -78,8 +79,8 @@ class Citation:
 
 
 def bible_facts(conn: sqlite3.Connection, figure_ids: list[int], until: int | None) -> tuple[list[str], list[str]]:
-    """Bestätigte Figuren aus der Frage und ihre bestätigten Beziehungen im Stand bis Kapitel N.
-    Ergibt (Namen, Sätze für den Prompt)."""
+    """Bestätigte Figuren aus der Frage, ihre bestätigten Beziehungen im Stand bis Kapitel N und ihre bestätigten
+    Merkmale mit Beleg bis Kapitel N. Ergibt (Namen, Sätze für den Prompt)."""
     if not figure_ids:
         return [], []
     data = graph_data(conn, until=until, include_isolated=True)  # nur Bestätigtes
@@ -93,6 +94,7 @@ def bible_facts(conn: sqlite3.Connection, figure_ids: list[int], until: int | No
         if e["source"] in asked or e["target"] in asked:
             when = "besteht" if e["state"] == "aktiv" else "vergangen"
             lines.append(f"{names[e['source']]} ist {e['kind']} von {names[e['target']]} ({when}).")
+    lines += facts_for_answers(conn, asked, until)
     return [names[fid] for fid in asked], lines
 
 
