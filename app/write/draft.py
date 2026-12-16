@@ -1,7 +1,8 @@
 """Kapitelentwurf aus Vorgaben: Kontext zusammenstellen und das Modell einen Entwurf schreiben lassen.
 
 Der Kontext entsteht im Code, ohne Modell, und ist vorab einsehbar (preview): Story-Bibel der Figuren und Orte, die
-die Vorgaben nennen, die Kapitelübersichten bis zum Kapitel davor und das Ende des vorigen Kapitels im Originaltext.
+die Vorgaben nennen, die Kapitelübersichten bis zum Kapitel davor, bis zu drei Stilvorlagen des Autors
+(app/write/styles.py) und das Ende des vorigen Kapitels im Originaltext.
 Das ganze Manuskript passt nicht in den Kontext (docs/bewertung.md, Abschnitt 4); deshalb diese Auswahl.
 Das Modell schreibt freien Text (kein JSON) im Format des Papyrus-Exports: Titelzeile, Leerzeile, je Absatz eine
 Zeile, Szenenwechsel als ***.
@@ -20,8 +21,9 @@ from app.bible.graph import graph_data
 from app.llm.client import LLMError, LLMResult
 from app.search.passages import chapter_paragraphs
 from app.summary.store import for_answers
+from app.write import styles as style_store
 
-PROMPT_VERSION = "entwurf-1"
+PROMPT_VERSION = "entwurf-2"  # 2: Stilvorlagen
 PURPOSE = "entwurf"
 LENGTHS = {"kurz": 1500, "mittel": 3000, "lang": 5000}  # Wörter, ungefähr
 TEMPERATURE = 0.7
@@ -29,6 +31,7 @@ TEMPERATURE = 0.7
 # Kontext von strata (32.768 Tokens), siehe docs/bewertung.md, Abschnitt 4.
 SUMMARIES_MAX = 24_000
 PREVIOUS_MAX = 20_000
+PREVIOUS_MIN = 8_000  # so viel vom vorigen Kapitel bleibt auch mit drei Stilvorlagen (die vom selben Budget zehren)
 BIBLE_MAX = 12_000
 MAX_FIGURES = 12
 EVENTS_PER_FIGURE = 4
@@ -44,6 +47,8 @@ Regeln:
   nicht geprüft hat: nutze sie, aber lehne dich nicht darauf.
 - Übernimm Erzählperspektive, Tempus und Ton aus dem Ende des vorigen Kapitels, außer die Hinweise verlangen etwas
   anderes.
+- Gibt es Stilvorlagen, richte Satzlänge, Rhythmus, Wortwahl, Dialogführung und Erzählhaltung an ihnen aus; für den
+  Stil gehen sie dem vorigen Kapitel vor. Aus den Stilvorlagen keine Handlung, keine Namen und keine Sätze übernehmen.
 - Neue Figuren nur, wenn die Vorgaben sie brauchen, und dann als Nebenfiguren.
 - Zeige statt zu erklären. Wörtliche Rede mit deutschen Anführungszeichen „…“.
 - Ausgabe: nur der Kapiteltext. Erste Zeile der Titel, dann eine Leerzeile, dann die Absätze, je Absatz eine Zeile.
@@ -62,6 +67,7 @@ class Brief:
     style: str = ""
     length: str = "mittel"
     after: int | None = None
+    styles: list[int] = field(default_factory=list)  # Stilvorlagen, höchstens style_store.MAX_STYLES
 
     def words(self) -> int:
         return LENGTHS.get(self.length, LENGTHS["mittel"])
@@ -78,6 +84,8 @@ class Context:
     summaries_missing: list[int] = field(default_factory=list)  # Kapitel ohne Übersicht oder aus Platzgründen weg
     previous: list[str] = field(default_factory=list)
     previous_cut: bool = False
+    styles: list[dict[str, Any]] = field(default_factory=list)  # id, name, note, text
+    styles_missing: list[int] = field(default_factory=list)  # gewählt, aber inzwischen gelöscht
 
     def info(self) -> dict[str, Any]:
         """Was das Modell liest, ohne den Text selbst: für die Oberfläche und für draft.context."""
@@ -90,6 +98,8 @@ class Context:
             "summaries_chars": sum(len(s["text"]) for s in self.summaries),
             "previous_paragraphs": len(self.previous), "previous_chars": sum(len(p) for p in self.previous),
             "previous_cut": self.previous_cut,
+            "styles": [{"id": t["id"], "name": t["name"], "chars": len(t["text"])} for t in self.styles],
+            "styles_missing": self.styles_missing,
         }
 
 
@@ -172,6 +182,9 @@ def build_context(conn: sqlite3.Connection, brief: Brief) -> Context:
     places = _places(conn, probe)
     ctx.places = [p["name"] for p in places]
     ctx.bible = bible_lines(conn, figure_ids, places, after)
+    chosen_styles = list(dict.fromkeys(brief.styles))[:style_store.MAX_STYLES]
+    ctx.styles = style_store.get_many(conn, chosen_styles)
+    ctx.styles_missing = [i for i in chosen_styles if i not in {t["id"] for t in ctx.styles}]
     if after is None:
         return ctx
 
@@ -193,9 +206,10 @@ def build_context(conn: sqlite3.Connection, brief: Brief) -> Context:
     if row is not None:
         ctx.after_title = row["title"]
         paragraphs = chapter_paragraphs(row["text"])
+        budget = max(PREVIOUS_MIN, PREVIOUS_MAX - sum(len(t["text"]) for t in ctx.styles))
         kept, used = [], 0
         for p in reversed(paragraphs):
-            if used + len(p) > PREVIOUS_MAX and kept:
+            if used + len(p) > budget and kept:
                 break
             kept.append(p)
             used += len(p) + 1
@@ -213,6 +227,10 @@ def build_prompt(brief: Brief, ctx: Context) -> str:
         parts.append("Bisherige Handlung (Kapitelübersichten, kein Originaltext):\n\n" + "\n\n".join(
             f"[K{s['ordinal']}] Kapitel {s['ordinal']} „{s['title']}“"
             + (" (veraltet)" if s["stale"] else "") + f"\n{s['text']}" for s in ctx.summaries))
+    if ctx.styles:
+        parts.append("Stilvorlagen des Autors (nur für den Stil, nicht für den Inhalt):\n\n" + "\n\n".join(
+            f"[Stilvorlage {n}: {t['name']}" + (f", {t['note']}" if t["note"] else "") + f"]\n{t['text']}"
+            for n, t in enumerate(ctx.styles, start=1)))
     if ctx.previous:
         cut = ", Anfang weggelassen" if ctx.previous_cut else ""
         parts.append(f"Ende des vorigen Kapitels (Kapitel {ctx.after} „{ctx.after_title}“{cut}), Originaltext:\n\n"
@@ -297,7 +315,7 @@ def write_draft(conn: sqlite3.Connection, client: ChatClient, *, model: str, bri
 
 
 def brief_from_json(data: dict[str, Any]) -> Brief:
-    return Brief(**{k: data[k] for k in ("brief", "title", "style", "length", "after") if k in data})
+    return Brief(**{k: data[k] for k in ("brief", "title", "style", "length", "after", "styles") if k in data})
 
 
 def brief_json(brief: Brief) -> dict[str, Any]:

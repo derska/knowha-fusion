@@ -35,6 +35,7 @@ from app.search.vectors import Semantic, VectorIndex, counts as embedding_counts
 from app.summary import store as summaries
 from app.summary.job import SummaryJob
 from app.write import store as drafts
+from app.write import styles
 from app.write.draft import LENGTHS, Brief, build_context, build_prompt
 from app.write.job import DraftJob
 
@@ -588,6 +589,7 @@ class BriefIn(BaseModel):
     style: str = Field(default="", max_length=1000)
     length: Literal["kurz", "mittel", "lang"] = "mittel"
     after: int | None = None
+    styles: list[int] = Field(default=[], max_length=styles.MAX_STYLES)
 
 
 class DraftText(BaseModel):
@@ -601,7 +603,12 @@ def _brief(conn: sqlite3.Connection, body: BriefIn) -> Brief:
         raise HTTPException(status_code=409, detail="Noch kein Manuskript importiert")
     if body.after is not None and not conn.execute("SELECT 1 FROM chapter WHERE ordinal = ?", (body.after,)).fetchone():
         raise HTTPException(status_code=404, detail=f"Kapitel {body.after} gibt es nicht")
-    return Brief(brief=body.brief, title=body.title, style=body.style, length=body.length, after=body.after)
+    chosen = list(dict.fromkeys(body.styles))
+    missing = set(chosen) - {t["id"] for t in styles.get_many(conn, chosen)}
+    if missing:
+        raise HTTPException(status_code=404, detail="Stilvorlage nicht gefunden")
+    return Brief(brief=body.brief, title=body.title, style=body.style, length=body.length, after=body.after,
+                 styles=chosen)
 
 
 def _start_draft(request: Request, conn: sqlite3.Connection, brief: Brief) -> dict[str, Any]:
@@ -682,6 +689,58 @@ def draft_delete(conn: Conn, draft_id: int) -> dict[str, Any]:
     except drafts.NotFound:
         raise HTTPException(status_code=404, detail="Entwurf nicht gefunden oder noch in Arbeit") from None
     return {"deleted": draft_id}
+
+
+class StyleIn(BaseModel):
+    name: str = Field(max_length=100)
+    note: str = Field(default="", max_length=200)
+    text: str = Field(max_length=styles.STYLE_MAX_CHARS + 2000)  # genaue Grenze prüft styles._clean mit Meldung
+    chapter_ordinal: int | None = None
+    paragraph: int | None = None
+
+
+@router.get("/styles")
+def style_list(conn: Conn) -> dict[str, Any]:
+    """Katalog der Stilvorlagen und die Grenzen (Zeichen je Vorlage, Vorlagen je Entwurf)."""
+    return {"styles": styles.listing(conn), "max_chars": styles.STYLE_MAX_CHARS, "max_styles": styles.MAX_STYLES}
+
+
+@router.post("/styles")
+def style_create(conn: Conn, body: StyleIn) -> dict[str, Any]:
+    try:
+        style_id = styles.create(conn, body.name, body.text, body.note, body.chapter_ordinal, body.paragraph)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return styles.get_many(conn, [style_id])[0]
+
+
+@router.put("/styles/{style_id}")
+def style_update(conn: Conn, style_id: int, body: StyleIn) -> dict[str, Any]:
+    try:
+        styles.update(conn, style_id, body.name, body.text, body.note)
+    except styles.NotFound:
+        raise HTTPException(status_code=404, detail="Stilvorlage nicht gefunden") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return styles.get_many(conn, [style_id])[0]
+
+
+@router.delete("/styles/{style_id}")
+def style_delete(conn: Conn, style_id: int) -> dict[str, Any]:
+    try:
+        styles.delete(conn, style_id)
+    except styles.NotFound:
+        raise HTTPException(status_code=404, detail="Stilvorlage nicht gefunden") from None
+    return {"deleted": style_id}
+
+
+@router.get("/passage")
+def passage(conn: Conn, chapter: int, paragraph: int) -> dict[str, Any]:
+    """Absätze ab einer Stelle bis zur Größe einer Stilvorlage: Vorschlag für eine neue Vorlage."""
+    try:
+        return styles.passage(conn, chapter, paragraph)
+    except styles.NotFound:
+        raise HTTPException(status_code=404, detail="Stelle nicht gefunden") from None
 
 
 def _llm_factory(settings: Settings, timeout_s: float | None = None) -> Callable[[], ChatClient]:

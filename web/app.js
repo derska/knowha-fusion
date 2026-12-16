@@ -131,6 +131,11 @@ function hitItem(h) {
   const p = document.createElement("p");
   p.className = "text";
   p.append(markedText(h.text, h.marks));
+  const take = el("button", "als Stilvorlage", "link-btn small-text");
+  take.type = "button";
+  take.title = "Diesen Absatz und die folgenden (bis zur Größe einer Stilvorlage) als neue Stilvorlage übernehmen";
+  take.addEventListener("click", () => styleFromPassage(h.chapter_ordinal, h.paragraph));
+  where.append(" · ", take);
   li.append(where, p);
   return li;
 }
@@ -1475,6 +1480,7 @@ function readBrief() {
     style: $("write-style").value,
     length: document.querySelector('input[name="write-length"]:checked')?.value || "mittel",
     after: after ? Number(after) : null,
+    styles: [...document.querySelectorAll('input[name="write-style"]:checked')].map((c) => Number(c.value)),
   };
 }
 
@@ -1487,6 +1493,9 @@ function fillBrief(b) {
   if (b.after != null && [...$("write-after").options].some((o) => o.value === String(b.after))) {
     $("write-after").value = String(b.after);
   }
+  const chosen = new Set(b.styles || []);
+  for (const c of document.querySelectorAll('input[name="write-style"]')) c.checked = chosen.has(Number(c.value));
+  limitStyleChoices();
 }
 
 // Was das Modell liest, in Sätzen. info: ctx.info() vom Server (Vorschau oder gespeicherter Kontext)
@@ -1509,6 +1518,12 @@ function contextLines(info) {
   }
   if ((info.summaries_missing || []).length && sums.length) {
     lines.push(`Ohne Übersicht: Kapitel ${info.summaries_missing.join(", ")}.`);
+  }
+  if ((info.styles || []).length) {
+    lines.push(`Stilvorlagen: ${info.styles.map((t) => `${t.name} (${de(t.chars)} Zeichen)`).join(", ")}.`);
+  }
+  if ((info.styles_missing || []).length) {
+    lines.push(`${de(info.styles_missing.length)} gewählte Stilvorlage(n) gibt es nicht mehr.`);
   }
   if (info.previous_paragraphs) {
     lines.push(`Ende von Kapitel ${info.after} „${info.after_title}“ im Originaltext: ${de(info.previous_paragraphs)} Absätze` +
@@ -1681,6 +1696,14 @@ function renderDraft(d) {
   const parts = [head, el("p", meta.join(" · "), "muted")];
   if (d.status === "error") parts.push(el("p", `Fehler: ${d.error}`, "warn"));
   if (d.truncated) parts.push(el("p", "Das Modell hat die Längengrenze erreicht; der Entwurf hört mitten drin auf.", "warn"));
+  if ((d.context?.copied || []).length) {
+    const w = el("div", null, "warn copied");
+    w.append(el("p", "Der Entwurf übernimmt wörtlich aus einer Stilvorlage:"));
+    const ul = el("ul");
+    ul.append(...d.context.copied.map((c) => el("li", `„${c}“`)));
+    w.append(ul);
+    parts.push(w);
+  }
 
   const brief = el("details", null, "tips");
   brief.append(el("summary", "Vorgaben"));
@@ -1768,13 +1791,152 @@ function editDraft(d, body, act, msg) {
   area.focus();
 }
 
+// --- Stilvorlagen ---
+
+let styleLimits = { max_chars: 3000, max_styles: 3 };
+let styleEditing = null;  // Nummer der Vorlage, die gerade bearbeitet wird; null: neue
+let styleSource = { chapter_ordinal: null, paragraph: null };
+
+function limitStyleChoices() {
+  const boxes = [...document.querySelectorAll('input[name="write-style"]')];
+  const full = boxes.filter((c) => c.checked).length >= styleLimits.max_styles;
+  for (const c of boxes) c.disabled = full && !c.checked;
+}
+
+function styleSourceText(t) {
+  return t.chapter_ordinal ? `aus Kapitel ${t.chapter_ordinal}, ab Absatz ${t.paragraph}` : "eingefügt";
+}
+
+function styleItem(t) {
+  const li = el("li", null, "style-item");
+  const head = el("p", null, "relation-line");
+  head.append(el("strong", t.name));
+  if (t.note) head.append(` · ${t.note}`);
+  head.append(" ", el("span", `${de(t.chars)} Zeichen · ${styleSourceText(t)}`, "muted small-text"));
+  const text = el("details", null, "tips");
+  text.append(el("summary", "Text"), el("p", t.text, "style-text"));
+  const act = el("span", null, "relation-actions");
+  act.append(actionButton("Bearbeiten", () => editStyle(t)));
+  act.append(actionButton("Löschen", async () => {
+    if (!confirm(`Stilvorlage „${t.name}“ löschen? Entwürfe, die sie genutzt haben, bleiben.`)) return;
+    try {
+      await sendJson(`api/styles/${t.id}`, "DELETE");
+      if (styleEditing === t.id) clearStyleForm();
+      loadStyles();
+    } catch (e) { warn($("style-msg"), e.message); }
+  }));
+  li.append(head, act, text);
+  return li;
+}
+
+async function loadStyles() {
+  try {
+    const res = await getJson("api/styles");
+    styleLimits = { max_chars: res.max_chars, max_styles: res.max_styles };
+    $("style-max").textContent = de(res.max_chars);
+    $("style-catalog-title").textContent = `Stilvorlagen verwalten (${de(res.styles.length)})`;
+    $("style-list").replaceChildren(...res.styles.map(styleItem));
+    const chosen = new Set([...document.querySelectorAll('input[name="write-style"]:checked')].map((c) => Number(c.value)));
+    const choices = $("write-style-choices");
+    if (!res.styles.length) {
+      choices.replaceChildren(el("p", "Noch keine Stilvorlagen. Unten unter „Stilvorlagen verwalten“ anlegen.", "muted small-text"));
+    } else {
+      choices.replaceChildren(...res.styles.map((t) => {
+        const label = el("label", null, "style-choice");
+        const box = el("input");
+        box.type = "checkbox";
+        box.name = "write-style";
+        box.value = String(t.id);
+        box.checked = chosen.has(t.id);
+        box.addEventListener("change", limitStyleChoices);
+        label.append(box, ` ${t.name}`);
+        if (t.note) label.append(el("span", ` · ${t.note}`, "muted"));
+        return label;
+      }));
+    }
+    limitStyleChoices();
+    countStyle();
+  } catch (e) {
+    warn($("style-msg"), `Stilvorlagen nicht lesbar: ${e.message}`);
+  }
+}
+
+function countStyle() {
+  const n = $("style-text").value.length;
+  const out = $("style-count");
+  out.textContent = `${de(n)} von ${de(styleLimits.max_chars)} Zeichen`;
+  out.className = n > styleLimits.max_chars ? "warn small-text" : "hint small-text";
+  $("style-save").disabled = n > styleLimits.max_chars;
+}
+
+function clearStyleForm() {
+  styleEditing = null;
+  styleSource = { chapter_ordinal: null, paragraph: null };
+  $("style-form-title").textContent = "Neue Stilvorlage";
+  $("style-cancel").textContent = "Leeren";
+  for (const id of ["style-name", "style-note", "style-text"]) $(id).value = "";
+  $("style-msg").textContent = "";
+  countStyle();
+}
+
+function editStyle(t) {
+  styleEditing = t.id;
+  $("style-form-title").textContent = `Stilvorlage „${t.name}“ bearbeiten`;
+  $("style-cancel").textContent = "Abbrechen";
+  $("style-name").value = t.name;
+  $("style-note").value = t.note;
+  $("style-text").value = t.text;
+  countStyle();
+  $("style-catalog").open = true;
+  $("style-name").focus();
+}
+
+async function saveStyle(ev) {
+  ev.preventDefault();
+  const body = { name: $("style-name").value, note: $("style-note").value, text: $("style-text").value, ...styleSource };
+  try {
+    if (styleEditing) await sendJson(`api/styles/${styleEditing}`, "PUT", body);
+    else await sendJson("api/styles", "POST", body);
+    const name = body.name.trim();
+    clearStyleForm();
+    $("style-msg").className = "summary";
+    $("style-msg").textContent = `Stilvorlage „${name}“ gespeichert.`;
+    loadStyles();
+  } catch (e) {
+    warn($("style-msg"), e.message);
+  }
+}
+
+// Aus „Stellen suchen“: Treffer und folgende Absätze als neue Vorlage ins Formular
+async function styleFromPassage(chapter, paragraph) {
+  try {
+    const p = await getJson(`api/passage?chapter=${chapter}&paragraph=${paragraph}`);
+    location.hash = "#schreiben";
+    clearStyleForm();
+    styleSource = { chapter_ordinal: p.chapter_ordinal, paragraph: p.paragraph };
+    $("style-name").value = `${p.chapter_title}, Absatz ${p.paragraph}`;
+    $("style-text").value = p.text;
+    countStyle();
+    $("style-msg").className = "summary";
+    $("style-msg").textContent = `${de(p.paragraphs)} Absätze aus Kapitel ${p.chapter_ordinal} übernommen. Kürze sie auf das, was den Stil zeigt, und speichere.`;
+    $("style-catalog").open = true;
+    setTimeout(() => { $("style-form").scrollIntoView({ block: "start", behavior: "smooth" }); $("style-name").focus(); }, 100);
+  } catch (e) {
+    reportProblem(`Stilvorlage: ${e.message}`);
+  }
+}
+
 function setupWrite() {
   $("write-form").addEventListener("submit", startDraft);
   $("write-preview-btn").addEventListener("click", previewContext);
+  $("style-form").addEventListener("submit", saveStyle);
+  $("style-cancel").addEventListener("click", clearStyleForm);
+  $("style-text").addEventListener("input", countStyle);
 }
 
 async function openWrite() {
   await fillWriteAfter();
+  loadStyles();
   loadDrafts();
 }
 

@@ -1171,3 +1171,18 @@ body.graph-full-open .panel { -webkit-backdrop-filter: none; backdrop-filter: no
 
 .actions .btn { white-space: nowrap; }
 .write-title { white-space: nowrap; }
+
+/* --- Stilvorlagen ---------------------------------------------------------------------------- */
+
+.write-styles { border: 0; margin: 0.3rem 0 0; padding: 0; }
+.write-styles legend { padding: 0; margin-bottom: 0.25rem; }
+.style-choices { display: flex; flex-wrap: wrap; gap: 0.3rem 1.25rem; }
+.style-choice input:disabled + * , .style-choice:has(input:disabled) { opacity: 0.6; }
+.style-catalog { margin-top: 1.25rem; }
+.style-list { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+.style-item { padding: 0.6rem 0; border-top: 1px solid var(--line); }
+.style-text { white-space: pre-wrap; max-width: 68ch; font-family: var(--font-prose); line-height: 1.6; }
+.style-form { margin-top: 1rem; display: flex; flex-direction: column; gap: 0.4rem; }
+.style-form h3 { margin: 0; }
+.copied ul { margin: 0.3rem 0 0; padding-left: 1.2rem; }
+.copied p { margin: 0; }

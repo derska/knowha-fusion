@@ -284,8 +284,8 @@
   <section class="view panel" id="view-write" data-view="write" aria-labelledby="write-title" hidden>
     <h1 id="write-title">Kapitelentwurf aus Vorgaben</h1>
     <p class="hint">Beschreibe, was im neuen Kapitel geschehen soll. Das lokale Sprachmodell schreibt einen Entwurf und
-      liest dafür die Story-Bibel der Figuren und Orte, die du nennst, die Kapitelübersichten bis zum Kapitel davor und
-      das Ende des vorigen Kapitels. Der Entwurf ist ein Vorschlag: Er ändert weder das Manuskript noch Papyrus.
+      liest dafür die Story-Bibel der Figuren und Orte, die du nennst, die Kapitelübersichten bis zum Kapitel davor,
+      bis zu drei Stilvorlagen aus deinem Katalog und das Ende des vorigen Kapitels. Der Entwurf ist ein Vorschlag: Er ändert weder das Manuskript noch Papyrus.
       Mit „Noch eine Fassung“ entstehen mehrere Entwürfe zu denselben Vorgaben.</p>
 
     <form id="write-form" class="search write-form">
@@ -303,6 +303,10 @@
       <label for="write-style">Stil und Hinweise (optional)</label>
       <textarea id="write-style" class="field write-area" rows="2" maxlength="1000"
                 placeholder="z. B. aus Ilkas Sicht, viel Dialog, ruhiges Tempo"></textarea>
+      <fieldset id="write-styles" class="write-styles">
+        <legend>Stilvorlagen (bis zu drei)</legend>
+        <div id="write-style-choices" class="style-choices"></div>
+      </fieldset>
       <div class="actions write-actions">
         <fieldset id="write-length" class="sort">
           <legend>Länge</legend>
@@ -316,6 +320,35 @@
     </form>
     <div id="write-preview" class="preview write-preview" hidden aria-live="polite"></div>
     <p id="write-state" class="summary" aria-live="polite"></p>
+
+    <details id="style-catalog" class="tips style-catalog">
+      <summary id="style-catalog-title">Stilvorlagen verwalten</summary>
+      <p class="hint small-text">Passagen, an deren Stil sich ein Entwurf ausrichtet: Satzlänge, Rhythmus, Wortwahl,
+        Dialogführung. Höchstens <span id="style-max">3.000</span> Zeichen je Vorlage (etwa 1,7 Normseiten); so passen
+        drei Vorlagen neben Story-Bibel, Kapitelübersichten und vorigem Kapitel in den Kontext des Modells.
+        Unter „Stellen suchen“ übernimmt „als Stilvorlage“ einen Treffer und die Absätze danach.</p>
+      <ul id="style-list" class="style-list"></ul>
+      <form id="style-form" class="style-form">
+        <h3 id="style-form-title">Neue Stilvorlage</h3>
+        <div class="write-row">
+          <label class="option write-title">Name
+            <input id="style-name" class="field" type="text" maxlength="100" required autocomplete="off">
+          </label>
+          <label class="option write-title">Notiz (optional)
+            <input id="style-note" class="field" type="text" maxlength="200" autocomplete="off"
+                   placeholder="z. B. Dialog unter Spannung">
+          </label>
+        </div>
+        <label for="style-text">Text</label>
+        <textarea id="style-text" class="field write-area draft-area" rows="10" required></textarea>
+        <p id="style-count" class="hint small-text" aria-live="polite"></p>
+        <div class="actions">
+          <button id="style-save" type="submit" class="btn small">Speichern</button>
+          <button id="style-cancel" type="button" class="btn secondary small">Leeren</button>
+        </div>
+        <p id="style-msg" class="summary" aria-live="polite"></p>
+      </form>
+    </details>
 
     <h2 class="write-list-title">Entwürfe</h2>
     <ul id="draft-list" class="figure-list draft-list"></ul>

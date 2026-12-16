@@ -18,6 +18,7 @@ from app import db
 from app.bible.extract import ChatClient
 from app.write import store
 from app.write.draft import DraftError, build_context, write_draft
+from app.write.styles import copied_phrases
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,7 @@ class DraftJob:
             ctx = build_context(conn, brief)
             context = ctx.info()
             draft = write_draft(conn, self._client_factory(), model=self._model, brief=brief, ctx=ctx)
+            context["copied"] = copied_phrases(draft.text, ctx.styles)[:5]
             store.finish(conn, draft_id, draft, context)
         except DraftError as exc:
             store.fail(conn, draft_id, str(exc), context)

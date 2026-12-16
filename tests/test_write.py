@@ -100,6 +100,7 @@ def test_context_takes_latest_summaries_and_end_of_previous_chapter(conn, monkey
     assert not ctx.previous_cut
     monkeypatch.setattr(wd, "SUMMARIES_MAX", 500)
     monkeypatch.setattr(wd, "PREVIOUS_MAX", 100)
+    monkeypatch.setattr(wd, "PREVIOUS_MIN", 50)
     ctx = build_context(conn, Brief(brief="Weiter."))
     assert [s["ordinal"] for s in ctx.summaries] == [2, 3] and ctx.summaries_missing == [1]
     assert ctx.previous_cut and ctx.previous[-1].startswith("„Dann weißt du mehr")
@@ -134,7 +135,7 @@ def test_write_draft_passes_length_and_temperature_and_logs(conn):
     assert result.text.startswith("Nach der Flut") and not result.truncated
     assert writer.calls[0]["temperature"] == wd.TEMPERATURE and writer.calls[0]["max_tokens"] == 18_000
     row = conn.execute("SELECT purpose, prompt_version FROM llm_call WHERE id = ?", (result.call_id,)).fetchone()
-    assert tuple(row) == ("entwurf", "entwurf-1")
+    assert tuple(row) == ("entwurf", "entwurf-2")
 
 
 def test_write_draft_truncated_empty_and_unreachable(conn):
@@ -205,7 +206,7 @@ def test_api_preview_create_edit_again_delete(client):
 
     again = client.post(f"/api/drafts/{started['id']}/again").json()
     client.app_.state.draft_job.wait(5)
-    assert again["brief"] == {**body, "style": "", "after": None}
+    assert again["brief"] == {**body, "style": "", "after": None, "styles": []}
     assert [d["id"] for d in client.get("/api/drafts").json()["drafts"]] == [again["id"], started["id"]]
     assert client.delete(f"/api/drafts/{started['id']}").status_code == 200
     assert client.get(f"/api/drafts/{started['id']}").status_code == 404
@@ -241,3 +242,89 @@ def test_api_error_is_kept_with_the_draft(client):
     client.app_.state.draft_job.wait(5)
     item = client.get(f"/api/drafts/{started['id']}").json()
     assert item["status"] == "error" and "nicht erreichbar" in item["error"] and item["context"]["after"] == 3
+
+
+# --- Stilvorlagen -----------------------------------------------------------------------------
+
+from app.write import styles  # noqa: E402
+
+STYLE = "Kurze Sätze. Viel Wind. Niemand sagt, was er meint.\n„Na?“, fragte sie. Er zuckte die Schultern."
+
+
+def test_style_catalog_limits_and_order(conn):
+    a = styles.create(conn, "Knapp", STYLE, "Dialog")
+    b = styles.create(conn, "anders", "Lange, verschachtelte Sätze, die sich Zeit lassen.")
+    assert [t["name"] for t in styles.listing(conn)] == ["anders", "Knapp"]
+    assert [t["id"] for t in styles.get_many(conn, [b, 999, a, b])] == [b, a]
+    with pytest.raises(ValueError, match="3.000 Zeichen"):
+        styles.create(conn, "zu lang", "x" * (styles.STYLE_MAX_CHARS + 1))
+    with pytest.raises(ValueError):
+        styles.create(conn, "  ", STYLE)
+    styles.update(conn, a, "Knapp und kühl", STYLE, "")
+    assert styles.get_many(conn, [a])[0]["name"] == "Knapp und kühl"
+    styles.delete(conn, b)
+    with pytest.raises(styles.NotFound):
+        styles.delete(conn, b)
+
+
+def test_passage_from_search_hit_stops_at_paragraph_and_size(conn):
+    p = styles.passage(conn, 3, 2)
+    assert p["text"].startswith("Ilka saß im Dunkeln") and p["paragraphs"] == 4
+    short = styles.passage(conn, 3, 1, max_chars=60)
+    assert short["text"] == "Am 3. Oktober kam die Flut."  # am Satzende vor der Grenze gekürzt
+    with pytest.raises(styles.NotFound):
+        styles.passage(conn, 3, 99)
+
+
+def test_styles_go_into_prompt_and_take_room_from_previous_chapter(conn, monkeypatch):
+    a = styles.create(conn, "Knapp", STYLE, "Dialog")
+    monkeypatch.setattr(wd, "PREVIOUS_MAX", 250)
+    monkeypatch.setattr(wd, "PREVIOUS_MIN", 50)
+    plain = build_context(conn, Brief(brief="Weiter."))
+    brief = Brief(brief="Weiter.", styles=[a, 999])
+    ctx = build_context(conn, brief)
+    assert [t["name"] for t in ctx.styles] == ["Knapp"] and ctx.styles_missing == [999]
+    assert sum(map(len, ctx.previous)) < sum(map(len, plain.previous))  # Platz geht an die Vorlage
+    prompt = build_prompt(brief, ctx)
+    assert "Stilvorlagen des Autors (nur für den Stil, nicht für den Inhalt):" in prompt
+    assert f"[Stilvorlage 1: Knapp, Dialog]\n{STYLE}" in prompt
+    assert prompt.index("Stilvorlagen des Autors") < prompt.index("Ende des vorigen Kapitels")
+    assert ctx.info()["styles"] == [{"id": a, "name": "Knapp", "chars": len(STYLE)}]
+    assert "Stilvorlagen" in wd.SYSTEM
+
+
+def test_copied_phrases_from_templates():
+    draft = "Sie ging hinaus. Kurze Sätze. Viel Wind. Niemand sagt, was er meint. Dann Stille."
+    assert styles.copied_phrases(draft, [{"text": STYLE}]) == ["Kurze Sätze. Viel Wind. Niemand sagt, was er meint."]
+    assert styles.copied_phrases("Ganz eigener Text ohne Übernahme, lang genug für acht Wörter.", [{"text": STYLE}]) == []
+
+
+def test_api_styles_and_draft_with_styles(client):
+    r = client.post("/api/styles", json={"name": "Knapp", "note": "Dialog", "text": STYLE, "chapter_ordinal": 3,
+                                         "paragraph": 4})
+    style = r.json()
+    assert r.status_code == 200 and style["chars"] == len(STYLE) and style["chapter_ordinal"] == 3
+    catalog = client.get("/api/styles").json()
+    assert catalog["max_chars"] == 3000 and catalog["max_styles"] == 3 and len(catalog["styles"]) == 1
+    too_long = client.post("/api/styles", json={"name": "x", "text": "y" * 3001})
+    assert too_long.status_code == 422 and "3.000" in too_long.json()["detail"]
+    assert client.get("/api/passage", params={"chapter": 1, "paragraph": 3}).json()["text"].startswith("„Sie sind")
+    assert client.get("/api/passage", params={"chapter": 9, "paragraph": 1}).status_code == 404
+
+    preview = client.post("/api/drafts/preview", json={"brief": "Weiter.", "styles": [style["id"]]}).json()
+    assert preview["styles"] == [{"id": style["id"], "name": "Knapp", "chars": len(STYLE)}]
+    assert client.post("/api/drafts", json={"brief": "x", "styles": [1, 2, 3, 4]}).status_code == 422
+    assert client.post("/api/drafts", json={"brief": "x", "styles": [999]}).status_code == 404
+
+    client.writer.text = "Titel\n\nKurze Sätze. Viel Wind. Niemand sagt, was er meint. Und dann?"
+    started = client.post("/api/drafts", json={"brief": "Weiter.", "styles": [style["id"]]}).json()
+    client.app_.state.draft_job.wait(5)
+    done = client.get(f"/api/drafts/{started['id']}").json()
+    assert done["brief"]["styles"] == [style["id"]]
+    assert done["context"]["styles"][0]["name"] == "Knapp"
+    assert done["context"]["copied"] == ["Kurze Sätze. Viel Wind. Niemand sagt, was er meint."]
+    assert "[Stilvorlage 1: Knapp, Dialog]" in client.writer.calls[-1]["user"]
+
+    assert client.put(f"/api/styles/{style['id']}", json={"name": "Knapper", "text": STYLE}).json()["name"] == "Knapper"
+    assert client.delete(f"/api/styles/{style['id']}").status_code == 200
+    assert client.put(f"/api/styles/{style['id']}", json={"name": "x", "text": "y"}).status_code == 404
