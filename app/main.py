@@ -256,6 +256,7 @@ Status = Literal["proposed", "confirmed", "rejected"]
 class FigureChange(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     status: Status | None = None
+    role: Literal["haupt", "neben", "sonstige", "keine"] | None = None  # „keine“ hebt die Einordnung auf
 
 
 class RelationChange(BaseModel):
@@ -331,8 +332,10 @@ def bible_stop(request: Request) -> dict[str, Any]:
 
 @router.get("/figures")
 def figures(conn: Conn, status: Literal["open", "all", "proposed", "confirmed", "rejected"] = "open",
-            chapter_id: int | None = None) -> list[dict]:
-    return bible.figure_list(conn, status, chapter_id)
+            chapter_id: int | None = None, role: Literal["haupt", "neben", "sonstige", "keine"] | None = None,
+            sort: Literal["frequency", "role", "name"] = "frequency") -> list[dict]:
+    """Figuren, wahlweise nur eines Kapitels oder einer Rolle; sortiert nach Häufigkeit, Rolle oder Name."""
+    return bible.figure_list(conn, status, chapter_id, role, sort)
 
 
 @router.get("/graph")
@@ -358,6 +361,8 @@ def change_figure(conn: Conn, figure_id: int, change: FigureChange) -> dict[str,
             bible.rename_figure(conn, figure_id, change.name)
         if change.status is not None:
             bible.set_status(conn, "figure", figure_id, change.status)
+        if change.role is not None:
+            bible.set_role(conn, figure_id, None if change.role == "keine" else change.role)
         return bible.figure_detail(conn, figure_id)
     except bible.NotFound:
         raise HTTPException(status_code=404, detail="Figur nicht gefunden") from None

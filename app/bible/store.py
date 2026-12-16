@@ -20,6 +20,8 @@ from app.bible.world import PROMPT_VERSION as WORLD_VERSION
 from app.search.passages import chapter_paragraphs
 
 STATUSES = ("proposed", "confirmed", "rejected")
+ROLES = ("haupt", "neben", "sonstige")  # Rolle einer Figur, vom Autor gesetzt; None: nicht eingeordnet
+FIGURE_SORTS = ("frequency", "role", "name")
 # Bezeichnungen, die keine Figur benennen (das Modell liefert sie trotz Anweisung gelegentlich als Alias)
 _NOT_A_NAME = {name_key(w) for w in (
     "ich du er sie es wir ihr man mich dich ihn ihm ihnen uns euch sich jemand niemand alle beide "
@@ -291,6 +293,17 @@ def focus_for(conn: sqlite3.Connection, *, figure_id: int | None = None,
 
 # --- Entscheidungen des Autors ----------------------------------------------------------------
 
+def set_role(conn: sqlite3.Connection, figure_id: int, role: str | None) -> None:
+    """Rolle setzen (haupt, neben, sonstige) oder mit None die Einordnung aufheben."""
+    if role is not None and role not in ROLES:
+        raise ValueError(f"unbekannte Rolle: {role}")
+    with _transaction(conn):
+        cur = conn.execute("UPDATE figure SET role = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') "
+                           "WHERE id = ?", (role, figure_id))
+        if not cur.rowcount:
+            raise NotFound(f"figure {figure_id}")
+
+
 def set_status(conn: sqlite3.Connection, table: str, item_id: int, status: str) -> None:
     if table not in ("figure", "relation") or status not in STATUSES:
         raise ValueError(f"unbekannt: {table}/{status}")
@@ -508,6 +521,8 @@ def merge_figures(conn: sqlite3.Connection, source_id: int, target_id: int) -> N
         world_store.move_figure_data(conn, source_id, target_id)
         if not rows[target_id]["description"] and rows[source_id]["description"]:
             conn.execute("UPDATE figure SET description = ? WHERE id = ?", (rows[source_id]["description"], target_id))
+        if rows[target_id]["role"] is None and rows[source_id]["role"] is not None:
+            conn.execute("UPDATE figure SET role = ? WHERE id = ?", (rows[source_id]["role"], target_id))
         for rel in conn.execute("SELECT * FROM relation WHERE from_id = ? OR to_id = ?",
                                 (source_id, source_id)).fetchall():
             _repoint_relation(conn, rel, source_id, target_id)
@@ -517,11 +532,23 @@ def merge_figures(conn: sqlite3.Connection, source_id: int, target_id: int) -> N
 
 # --- Abfragen für die Oberfläche --------------------------------------------------------------
 
-def figure_list(conn: sqlite3.Connection, status: str = "open", chapter_id: int | None = None) -> list[dict[str, Any]]:
-    """status: open (vorgeschlagen und bestätigt), all oder ein einzelner Status. Häufige Figuren zuerst.
+def figure_list(conn: sqlite3.Connection, status: str = "open", chapter_id: int | None = None,
+                role: str | None = None, sort: str = "frequency") -> list[dict[str, Any]]:
+    """status: open (vorgeschlagen und bestätigt), all oder ein einzelner Status.
     chapter_id: nur Figuren, die in diesem Kapitel vorkommen: mit eigenem Beleg, über eine dort belegte Beziehung
-    oder über eine dort festgelegte Zeit einer Beziehung."""
+    oder über eine dort festgelegte Zeit einer Beziehung.
+    role: nur Figuren mit dieser Rolle (haupt, neben, sonstige) oder „keine“ für nicht eingeordnete.
+    sort: frequency (häufige zuerst), role (Haupt-, Neben-, sonstige, nicht eingeordnete; darin häufige zuerst), name."""
+    if sort not in FIGURE_SORTS:
+        raise ValueError(f"unbekannte Sortierung: {sort}")
     where, args = {"open": ("f.status <> 'rejected'", ()), "all": ("1", ())}.get(status, ("f.status = ?", (status,)))
+    if role == "keine":
+        where += " AND f.role IS NULL"
+    elif role is not None:
+        if role not in ROLES:
+            raise ValueError(f"unbekannte Rolle: {role}")
+        where += " AND f.role = ?"
+        args = (*args, role)
     if chapter_id is not None:
         where += (" AND (EXISTS (SELECT 1 FROM evidence e WHERE e.figure_id = f.id AND e.chapter_id = ?)"
                   " OR EXISTS (SELECT 1 FROM evidence e JOIN relation r ON r.id = e.relation_id"
@@ -530,15 +557,23 @@ def figure_list(conn: sqlite3.Connection, status: str = "open", chapter_id: int 
                   "            WHERE t.chapter_id = ? AND (r.from_id = f.id OR r.to_id = f.id)))")
         args = (*args, chapter_id, chapter_id, chapter_id)
     rows = conn.execute(
-        "SELECT f.id, f.name, f.status, f.description, "
+        "SELECT f.id, f.name, f.status, f.role, f.description, "
         "(SELECT count(*) FROM evidence e WHERE e.figure_id = f.id) AS evidence, "
         "(SELECT count(DISTINCT e.chapter_id) FROM evidence e WHERE e.figure_id = f.id) AS chapters, "
         "(SELECT min(c.ordinal) FROM evidence e JOIN chapter c ON c.id = e.chapter_id WHERE e.figure_id = f.id) "
         "AS first_chapter, "
         "(SELECT count(*) FROM relation r WHERE (r.from_id = f.id OR r.to_id = f.id) AND r.status <> 'rejected') "
-        f"AS relations FROM figure f WHERE {where} ORDER BY chapters DESC, evidence DESC, f.name", args).fetchall()
+        f"AS relations FROM figure f WHERE {where} ORDER BY {_FIGURE_ORDER[sort]}", args).fetchall()
     aliases = _aliases(conn)
     return [{**dict(r), "aliases": aliases.get(r["id"], [])} for r in rows]
+
+
+_FREQUENT = "chapters DESC, evidence DESC, f.name COLLATE NOCASE"
+_FIGURE_ORDER = {
+    "frequency": _FREQUENT,
+    "role": "CASE f.role WHEN 'haupt' THEN 0 WHEN 'neben' THEN 1 WHEN 'sonstige' THEN 2 ELSE 3 END, " + _FREQUENT,
+    "name": "f.name COLLATE NOCASE, chapters DESC",
+}
 
 
 def _aliases(conn: sqlite3.Connection, figure_id: int | None = None) -> dict[int, list[str]]:
@@ -576,7 +611,7 @@ def timeline(evidence: list[dict[str, Any]], fixed: list[sqlite3.Row] = ()) -> l
 
 
 def figure_detail(conn: sqlite3.Connection, figure_id: int) -> dict[str, Any]:
-    row = conn.execute("SELECT id, name, status, description FROM figure WHERE id = ?", (figure_id,)).fetchone()
+    row = conn.execute("SELECT id, name, status, role, description FROM figure WHERE id = ?", (figure_id,)).fetchone()
     if row is None:
         raise NotFound(f"figure {figure_id}")
     relations = []

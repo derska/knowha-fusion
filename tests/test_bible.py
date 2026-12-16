@@ -906,3 +906,53 @@ def test_api_graph(client):
     assert client.get("/api/graph", params={"until": 99}).json()["until"] == 3
     g = client.get("/api/graph", params={"proposed": "true", "start": 3, "until": 3}).json()
     assert g["start"] == 3 and [e["kind"] for e in g["edges"]] == ["Schuldner"]
+
+
+# --- Rolle einer Figur ------------------------------------------------------------------------
+
+def test_role_filter_and_sort(conn):
+    read(conn)
+    store.set_role(conn, figure_id(conn, "Dr. Hansen"), "haupt")
+    store.set_role(conn, figure_id(conn, "Ilka"), "neben")
+    store.set_role(conn, figure_id(conn, "Der Onkel"), "sonstige")
+    by_role = [(f["name"], f["role"]) for f in store.figure_list(conn, sort="role")]
+    assert by_role[:3] == [("Dr. Hansen", "haupt"), ("Ilka Brenner", "neben"), ("Der Onkel", "sonstige")]
+    assert {r for _, r in by_role[3:]} == {None}
+    assert [f["name"] for f in store.figure_list(conn, role="haupt")] == ["Dr. Hansen"]
+    assert "Jonte Matthiesen" in [f["name"] for f in store.figure_list(conn, role="keine")]
+    assert "Dr. Hansen" not in [f["name"] for f in store.figure_list(conn, role="keine")]
+    names = [f["name"] for f in store.figure_list(conn, sort="name")]
+    assert names == sorted(names, key=str.casefold)
+    store.set_role(conn, figure_id(conn, "Dr. Hansen"), None)
+    assert store.figure_detail(conn, figure_id(conn, "Dr. Hansen"))["role"] is None
+    with pytest.raises(ValueError):
+        store.set_role(conn, figure_id(conn, "Ilka"), "statist")
+    with pytest.raises(ValueError):
+        store.figure_list(conn, sort="alter")
+    with pytest.raises(store.NotFound):
+        store.set_role(conn, 999, "haupt")
+
+
+def test_role_survives_rereading_and_merge_keeps_one(conn):
+    read(conn)
+    ilka, jonte = figure_id(conn, "Ilka"), figure_id(conn, "Jonte")
+    store.set_role(conn, jonte, "haupt")
+    read(conn)
+    assert store.figure_detail(conn, jonte)["role"] == "haupt"
+    store.merge_figures(conn, jonte, ilka)  # Ilka ohne Rolle übernimmt die von Jonte
+    assert store.figure_detail(conn, ilka)["role"] == "haupt"
+    onkel = figure_id(conn, "Der Onkel")
+    store.set_role(conn, onkel, "sonstige")
+    store.merge_figures(conn, onkel, ilka)  # das Ziel behält seine Rolle
+    assert store.figure_detail(conn, ilka)["role"] == "haupt"
+
+
+def test_api_role(client):
+    run_and_wait(client)
+    fid = client.get("/api/figures").json()[0]["id"]
+    assert client.patch(f"/api/figures/{fid}", json={"role": "haupt"}).json()["role"] == "haupt"
+    assert [f["id"] for f in client.get("/api/figures", params={"role": "haupt"}).json()] == [fid]
+    assert client.get("/api/figures", params={"sort": "role"}).json()[0]["id"] == fid
+    assert client.patch(f"/api/figures/{fid}", json={"role": "keine"}).json()["role"] is None
+    assert client.patch(f"/api/figures/{fid}", json={"role": "statist"}).status_code == 422
+    assert client.get("/api/figures", params={"sort": "alter"}).status_code == 422

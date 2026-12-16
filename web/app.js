@@ -362,11 +362,17 @@ function setupImport() {
 
 const STATUS_LABEL = { proposed: "Vorschlag", confirmed: "bestätigt", rejected: "verworfen" };
 const TIME_LABEL = { besteht: "besteht", frueher: "früher", beginnt: "beginnt", endet: "endet" };
+const ROLE_LABEL = { haupt: "Hauptcharakter", neben: "Nebencharakter", sonstige: "Sonstige" };
+const ROLE_WORDS = {  // Einzahl, Mehrzahl für die Zusammenfassung über der Liste
+  "": ["Figur", "Figuren"], haupt: ["Hauptcharakter", "Hauptcharaktere"], neben: ["Nebencharakter", "Nebencharaktere"],
+  sonstige: ["sonstige Figur", "sonstige Figuren"], keine: ["nicht eingeordnete Figur", "nicht eingeordnete Figuren"],
+};
 const POLL_MS = 2000;
 let bibleTimer = null;
 let bibleWasRunning = false;
 let pollCount = 0;
 let selectedFigure = null;
+let figuresToken = 0;  // schnelle Filterwechsel: nur die Antwort auf die letzte Anfrage zeigen
 let chapterOptionsFilled = false;
 
 function badge(status) {
@@ -489,7 +495,9 @@ function figureItem(f) {
   const top = el("span", null, "figure-top");
   top.append(el("span", f.name, "figure-name"));
   if (f.status !== "proposed") top.append(badge(f.status));
-  b.append(top, el("span", where, "figure-meta"));
+  b.append(top);
+  if (f.role) b.append(el("span", ROLE_LABEL[f.role], `role-tag role-${f.role}`));
+  b.append(el("span", where, "figure-meta"));
   if (f.aliases.length) b.append(el("span", `auch: ${f.aliases.join(", ")}`, "figure-meta"));
   b.addEventListener("click", () => showFigure(f.id));
   li.append(b);
@@ -505,14 +513,20 @@ async function loadFigures() {
   const summary = $("figures-summary");
   const status = currentFigureFilter();
   const chapterSelect = $("figure-chapter");
-  const params = new URLSearchParams({ status });
+  const role = $("figure-role").value;
+  const sort = $("figure-sort").value;
+  const params = new URLSearchParams({ status, sort });
   if (chapterSelect.value) params.set("chapter_id", chapterSelect.value);
+  if (role) params.set("role", role);
   const inChapter = chapterSelect.value ? ` in ${chapterSelect.selectedOptions[0].textContent}` : "";
+  const order = { frequency: "häufige zuerst", role: "nach Rolle", name: "nach Name" }[sort];
+  const token = ++figuresToken;
   try {
     const figs = await getJson(`api/figures?${params}`);
+    if (token !== figuresToken) return;
     summary.className = "summary";
-    summary.textContent = figs.length ? `${de(figs.length)} Figuren${inChapter}, häufige zuerst`
-      : status === "open" && !inChapter ? "Noch keine Figuren. Lass die Kapitel oben lesen."
+    summary.textContent = figs.length ? `${countWord(figs.length, ...ROLE_WORDS[role])}${inChapter}, ${order}`
+      : status === "open" && !inChapter && !role ? "Noch keine Figuren. Lass die Kapitel oben lesen."
       : "Keine Figuren in dieser Auswahl.";
     list.replaceChildren(...figs.map(figureItem));
   } catch (e) {
@@ -886,7 +900,21 @@ async function renderFigure(f, notice) {
       warn(msg, e.message);
     }
   }));
-  parts.push(decide, msg);
+  const roleRow = el("div", null, "inline-form role-row");
+  const roleSelect = el("select", null, "field");
+  roleSelect.id = `role-${f.id}`;
+  for (const [value, label] of [["keine", "nicht eingeordnet"], ["haupt", "Hauptcharakter"], ["neben", "Nebencharakter"],
+                                ["sonstige", "Sonstige"]]) {
+    const o = el("option", label);
+    o.value = value;
+    if ((f.role || "keine") === value) o.selected = true;
+    roleSelect.append(o);
+  }
+  const roleLabel = el("label", "Rolle");
+  roleLabel.htmlFor = roleSelect.id;
+  roleSelect.addEventListener("change", () => patch({ role: roleSelect.value })());
+  roleRow.append(roleLabel, roleSelect);
+  parts.push(decide, roleRow, msg);
 
   // Umbenennen und Zusammenführen: eingeklappt, damit die Entscheidung im Vordergrund steht
   const edit = el("details", null, "tips");
@@ -1016,6 +1044,8 @@ function setupFigures() {
   });
   $("figure-filter").addEventListener("change", loadFigures);
   $("figure-chapter").addEventListener("change", loadFigures);
+  $("figure-role").addEventListener("change", loadFigures);
+  $("figure-sort").addEventListener("change", loadFigures);
 }
 
 async function fillChapterFilter() {
